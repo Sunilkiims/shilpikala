@@ -31,7 +31,7 @@ export default async function CheckoutPage() {
 
       <div className="mt-10">
         <CheckoutForm
-          prefill={customer ? { email: customer.email, address: customer.address } : undefined}
+          prefill={customer ? { email: customer.email ?? "", address: customer.address } : undefined}
           returnWindowDays={returnWindowDays()}
         />
       </div>

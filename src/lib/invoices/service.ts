@@ -12,11 +12,11 @@ export async function buildInvoicePdf(order: StoredOrder) {
 
 /** A customer may open an order they placed while signed in, or one placed with their VERIFIED email. */
 export function customerOwnsOrder(
-  customer: { id: number; email: string; emailVerified: boolean },
+  customer: { id: number; email: string | null; emailVerified: boolean },
   order: StoredOrder
 ): boolean {
   if (order.customerId === customer.id) return true;
-  return customer.emailVerified && order.customerEmail.toLowerCase() === customer.email.toLowerCase();
+  return customer.emailVerified && !!customer.email && order.customerEmail.toLowerCase() === customer.email.toLowerCase();
 }
 
 export function pdfResponse(pdf: Buffer, filename: string): Response {

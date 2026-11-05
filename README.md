@@ -58,6 +58,8 @@ All are documented in [`.env.example`](./.env.example). **Never commit real valu
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Yes | Protects `/admin` and `/api/admin` (HTTP Basic). If either is empty the admin stays locked. Use a long random password. |
 | `RESEND_API_KEY`, `ORDER_EMAIL_FROM`, `INVOICE_EMAIL_FROM`, `ACCOUNT_EMAIL_FROM` | For email | Order, shipping, verification and reset emails. Without them the site works but sends nothing. |
 | `ADMIN_NOTIFICATION_EMAIL` | No | Receives new-order and new-inquiry alerts. |
+| `MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID` (optional `MSG91_OTP_VAR`, default `OTP`; `MSG91_SENDER_ID`) | For mobile sign-up | Sends the 6-digit sign-up code by SMS. The template must be a DLT-approved MSG91 flow template containing the code variable (e.g. `##OTP##`). |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | Alternative to MSG91 | Sends the SMS code through Twilio instead. `SMS_PROVIDER=msg91` or `twilio` picks one when both are set. With neither, mobile sign-up is unavailable (in `npm run dev` the code is printed to the terminal instead). |
 
 ## 3. Database
 
@@ -65,7 +67,7 @@ All are documented in [`.env.example`](./.env.example). **Never commit real valu
 
 * PostgreSQL 13+ via `pg` (production) or PGlite (dev/test/build). Same SQL, same schema.
 * Migrations live in `src/lib/db/migrations.ts` and are applied automatically on first use under an advisory lock, so several instances starting together are safe. Applied migrations are recorded in `schema_migrations`.
-* Tables: `categories`, `products`, `product_categories`, `product_images` (photo bytes), `customers`, `sessions`, `auth_tokens`, `orders`, `pending_orders`, `unreconciled_payments`, `reviews`, `inquiries`, `blog_posts`, `meta`.
+* Tables: `categories`, `products`, `product_categories`, `product_images` (photo bytes), `customers`, `sessions`, `auth_tokens`, `email_otps`, `mobile_otps`, `orders`, `pending_orders`, `unreconciled_payments`, `reviews`, `inquiries`, `blog_posts`, `meta`.
 * The starter catalogue (`src/data/`) is inserted **once** per database; deleting all products later does not bring it back.
 
 ### 3.2 Making sure data goes to PostgreSQL

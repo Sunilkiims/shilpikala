@@ -18,7 +18,7 @@ export async function POST(request: Request) {
   if (!email) return NextResponse.json({ error: "invalid_email" }, { status: 400 });
 
   const customer = await getCustomerByEmail(email);
-  if (customer) {
+  if (customer?.email) {
     const token = await createAuthToken(customer.id, "reset-password");
     // Sent from the dedicated reset sender. Each request is its own email.
     await deliver({

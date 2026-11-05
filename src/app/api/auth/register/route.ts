@@ -1,20 +1,23 @@
 import { NextResponse } from "next/server";
-import { getCustomerByEmail } from "@/lib/auth/customers";
+import { getCustomerByEmail, getCustomerByMobile } from "@/lib/auth/customers";
 import { limitAttempts, readJson } from "@/lib/auth/guard";
 import { hashPassword } from "@/lib/auth/password";
-import { cleanEmail, cleanName, validatePassword } from "@/lib/auth/validation";
+import { cleanName, identifierError, identifierFromBody, validatePassword } from "@/lib/auth/validation";
 import {
-  issueCode, otpConfigured, releaseCooldown, sendAccountExistsEmail, sendOtpEmail,
+  issueCode, otpConfigured, releaseCooldown, sendAccountExistsEmail, sendOtp,
   OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS,
 } from "@/lib/auth/otp";
+import { otpAccepted } from "@/lib/auth/otpResponse";
 
 /**
- * Step 1 of sign-up: validate, then email a six-digit code. No account is
- * created yet — that happens in /api/auth/register/verify.
+ * Step 1 of sign-up: validate, then send a six-digit code — by email when the
+ * person signs up with an email address, by SMS when they use a mobile number.
+ * No account is created yet; that happens in /api/auth/register/verify.
  *
- * The answer is the same whether or not the address already has an account
- * (an existing owner gets a "you already have an account" email instead of a
- * code), so this endpoint can't be used to discover who is registered.
+ * The answer is the same whether or not the email / mobile already has an
+ * account, so this endpoint can't be used to discover who is registered. An
+ * existing email owner gets a "you already have an account" email instead of a
+ * code; for an existing mobile nothing is sent (and nothing is charged).
  */
 export async function POST(request: Request) {
   const limited = limitAttempts(request, "register", 10, 60 * 60 * 1000);
@@ -23,34 +26,38 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "invalid_body" }, { status: 400 });
 
-  const email = cleanEmail(body.email);
+  const identifier = identifierFromBody(body);
   const name = cleanName(body.name);
   const passwordError = validatePassword(body.password);
-  if (!email) return NextResponse.json({ error: "invalid_email" }, { status: 400 });
+  if (!identifier) return NextResponse.json({ error: identifierError(body) }, { status: 400 });
   if (!name) return NextResponse.json({ error: "invalid_name" }, { status: 400 });
   if (passwordError) return NextResponse.json({ error: passwordError }, { status: 400 });
 
-  if (!otpConfigured()) {
-    console.error("[otp] Cannot register: email sending is not configured (RESEND_API_KEY + ACCOUNT_EMAIL_FROM).");
-    return NextResponse.json({ error: "email_failed" }, { status: 503 });
+  const failed = identifier.channel === "mobile" ? "sms_failed" : "email_failed";
+  if (!otpConfigured(identifier.channel)) {
+    console.error(
+      identifier.channel === "mobile"
+        ? "[otp] Cannot register by mobile: SMS sending is not configured (MSG91_* or TWILIO_* variables)."
+        : "[otp] Cannot register: email sending is not configured (RESEND_API_KEY + ACCOUNT_EMAIL_FROM)."
+    );
+    return NextResponse.json({ error: failed }, { status: 503 });
   }
 
   // Hash first, so every branch below costs about the same time.
   const passwordHash = await hashPassword(body.password as string);
-  const accepted = {
-    status: "otp_sent",
-    email,
-    expiresInSeconds: OTP_TTL_MS / 1000,
-    resendInSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
-  };
+  const accepted = otpAccepted(identifier, OTP_TTL_MS / 1000, OTP_RESEND_COOLDOWN_MS / 1000);
 
-  const existing = await getCustomerByEmail(email);
-  if (existing?.emailVerified) {
-    await sendAccountExistsEmail(email, existing.name);
+  if (identifier.channel === "email") {
+    const existing = await getCustomerByEmail(identifier.value);
+    if (existing?.emailVerified) {
+      await sendAccountExistsEmail(identifier.value, existing.name);
+      return NextResponse.json(accepted);
+    }
+  } else if (await getCustomerByMobile(identifier.value)) {
     return NextResponse.json(accepted);
   }
 
-  const issued = await issueCode({ email, name, passwordHash });
+  const issued = await issueCode({ identifier, name, passwordHash });
   if (issued.status === "limit") {
     return NextResponse.json(
       { error: "otp_limit", retryAfterSeconds: issued.retryAfterSeconds },
@@ -62,9 +69,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ...accepted, resendInSeconds: issued.retryAfterSeconds });
   }
 
-  if (!(await sendOtpEmail(email, name, issued.code))) {
-    await releaseCooldown(email);
-    return NextResponse.json({ error: "email_failed" }, { status: 502 });
+  if (!(await sendOtp(identifier, name, issued.code))) {
+    await releaseCooldown(identifier);
+    return NextResponse.json({ error: failed }, { status: 502 });
   }
   return NextResponse.json(accepted);
 }

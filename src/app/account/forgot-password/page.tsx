@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Container } from "@/components/ui/Container";
 import { ForgotPasswordForm } from "@/components/account/AuthForms";
 
@@ -15,6 +16,10 @@ export default function ForgotPasswordPage() {
         Enter your email and we&apos;ll send you a link to choose a new one.
       </p>
       <ForgotPasswordForm />
+      <p className="mt-8 max-w-md text-xs leading-relaxed text-earth-brown/70">
+        Signed up with a mobile number instead of an email?{" "}
+        <Link href="/contact" className="text-terracotta underline underline-offset-2">Contact us</Link> and we&apos;ll help you reset it.
+      </p>
     </Container>
   );
 }

@@ -130,10 +130,10 @@ export async function getOrdersForCustomer(
 /** What an account page may show: guest orders by email only when that email is verified. */
 export function getOrdersForAccount(customer: {
   id: number;
-  email: string;
+  email: string | null;
   emailVerified: boolean;
 }): Promise<StoredOrder[]> {
-  return getOrdersForCustomer(customer.id, customer.emailVerified ? customer.email : null);
+  return getOrdersForCustomer(customer.id, customer.emailVerified && customer.email ? customer.email : null);
 }
 
 export async function updateOrderFulfilment(

@@ -9,6 +9,7 @@ import { formatOrderNumber } from "@/lib/orders/types";
 import { listReturnsForCustomer } from "@/lib/returns/store";
 import { formatDate as formatReturnDate } from "@/lib/returns/format";
 import { formatPrice } from "@/lib/utils/currency";
+import { accountLabel } from "@/lib/auth/mobile";
 
 export const metadata: Metadata = { title: "My Orders", robots: { index: false, follow: false } };
 
@@ -20,7 +21,7 @@ export default async function OrdersPage() {
   const [orders, returns] = await Promise.all([getOrdersForAccount(customer), listReturnsForCustomer(customer)]);
 
   return (
-    <AccountFrame name={customer.name} email={customer.email} active="orders" title="My Orders">
+    <AccountFrame name={customer.name} email={accountLabel(customer)} active="orders" title="My Orders">
       <section className="mt-6" aria-label="Order history">
         {orders.length === 0 ? (
           <div className="border border-earth-brown/15 px-6 py-12 text-center">

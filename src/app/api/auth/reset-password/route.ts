@@ -28,7 +28,7 @@ export async function POST(request: Request) {
   // Security notice (from the reset sender) so an unexpected change is noticed.
   try {
     const customer = await getCustomerById(customerId);
-    if (customer) {
+    if (customer?.email) {
       await deliver({
         kind: "password-changed",
         key: `password-changed:${customerId}:${randomUUID()}`,

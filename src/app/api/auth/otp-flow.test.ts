@@ -56,7 +56,7 @@ describe("1. successful registration + verification", () => {
   it("sends the code from account@, creates nothing until it is entered, then creates a verified, signed-in account", async () => {
     const res = await start({ email: "Jane@Example.COM" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: "otp_sent", email: EMAIL, expiresInSeconds: 300, resendInSeconds: 60 });
+    expect(await res.json()).toEqual({ status: "otp_sent", channel: "email", email: EMAIL, expiresInSeconds: 300, resendInSeconds: 60 });
 
     expect(otpMails()).toHaveLength(1);
     const mail = otpMails()[0];

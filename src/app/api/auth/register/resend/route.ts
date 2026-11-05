@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { limitAttempts, readJson } from "@/lib/auth/guard";
-import { cleanEmail } from "@/lib/auth/validation";
+import { identifierError, identifierFromBody } from "@/lib/auth/validation";
 import {
-  OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS, reissueCode, releaseCooldown, sendOtpEmail,
+  OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS, reissueCode, releaseCooldown, sendOtp,
 } from "@/lib/auth/otp";
+import { otpAccepted } from "@/lib/auth/otpResponse";
 
 /** "Resend code": a fresh code replaces the old one (which stops working). One per minute, five per hour. */
 export async function POST(request: Request) {
@@ -11,17 +12,12 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   const body = await readJson(request);
-  const email = body ? cleanEmail(body.email) : null;
-  if (!email) return NextResponse.json({ error: "invalid_email" }, { status: 400 });
+  const identifier = identifierFromBody(body);
+  if (!identifier) return NextResponse.json({ error: identifierError(body) }, { status: 400 });
 
-  const result = await reissueCode(email);
-  const accepted = {
-    status: "otp_sent",
-    email,
-    expiresInSeconds: OTP_TTL_MS / 1000,
-    resendInSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
-  };
-  // Nothing pending (for instance the address already has an account): same answer, nothing sent.
+  const result = await reissueCode(identifier);
+  const accepted = otpAccepted(identifier, OTP_TTL_MS / 1000, OTP_RESEND_COOLDOWN_MS / 1000);
+  // Nothing pending (for instance it already has an account): same answer, nothing sent.
   if (result === "no_pending") return NextResponse.json(accepted);
 
   if (result.status === "cooldown" || result.status === "limit") {
@@ -30,9 +26,9 @@ export async function POST(request: Request) {
       { status: 429, headers: { "Retry-After": String(result.retryAfterSeconds) } }
     );
   }
-  if (!(await sendOtpEmail(email, result.name ?? "there", result.code))) {
-    await releaseCooldown(email);
-    return NextResponse.json({ error: "email_failed" }, { status: 502 });
+  if (!(await sendOtp(identifier, result.name ?? "there", result.code))) {
+    await releaseCooldown(identifier);
+    return NextResponse.json({ error: identifier.channel === "mobile" ? "sms_failed" : "email_failed" }, { status: 502 });
   }
   return NextResponse.json(accepted);
 }

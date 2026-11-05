@@ -283,13 +283,13 @@ export async function listReturnsForOrder(orderId: string): Promise<ReturnReques
   return hydrateRequests(db, res.rows);
 }
 
-export async function listReturnsForCustomer(customer: { id: number; email: string; emailVerified: boolean }): Promise<ReturnRequest[]> {
+export async function listReturnsForCustomer(customer: { id: number; email: string | null; emailVerified: boolean }): Promise<ReturnRequest[]> {
   const db = await getDb();
   const res = await db.query<RequestRow>(
     `SELECT * FROM return_requests
       WHERE customer_id = $1 OR ($2::boolean AND lower(customer_email) = lower($3))
       ORDER BY created_at DESC`,
-    [customer.id, customer.emailVerified, customer.email]
+    [customer.id, customer.emailVerified && !!customer.email, customer.email ?? ""]
   );
   return hydrateRequests(db, res.rows);
 }

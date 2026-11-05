@@ -5,6 +5,7 @@ import { listWishlistIds } from "@/lib/account/wishlistStore";
 import { getCurrentCustomer } from "@/lib/auth/session";
 import { getProductById } from "@/lib/catalog";
 import { priceDisplay } from "@/lib/offers/display";
+import { accountLabel } from "@/lib/auth/mobile";
 
 export const metadata: Metadata = { title: "My Wishlist", robots: { index: false, follow: false } };
 
@@ -29,7 +30,7 @@ export default async function AccountWishlistPage() {
   }));
 
   return (
-    <AccountFrame name={customer.name} email={customer.email} active="wishlist" title="My Wishlist">
+    <AccountFrame name={customer.name} email={accountLabel(customer)} active="wishlist" title="My Wishlist">
       <AccountWishlist initial={items} />
     </AccountFrame>
   );

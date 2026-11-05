@@ -6,25 +6,32 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 
 export type CustomerAccount = {
   id: number;
-  email: string;
+  /** Null for an account created with a mobile number only. */
+  email: string | null;
   name: string;
   emailVerified: boolean;
+  /** The sign-in mobile in E.164 form (+919876543210), when the account has one. */
+  mobile?: string;
+  mobileVerified: boolean;
   phone?: string;
   address?: Address;
   createdAt: string;
 };
 
-type CustomerRow = {
-  id: number; email: string; name: string; password_hash: string;
-  email_verified: boolean; phone: string | null; address: Address | null;
+export type CustomerRow = {
+  id: number; email: string | null; name: string; password_hash: string;
+  email_verified: boolean; mobile: string | null; mobile_verified: boolean;
+  phone: string | null; address: Address | null;
   created_at: Date | string;
 };
 
-const toAccount = (r: CustomerRow): CustomerAccount => ({
+export const toAccount = (r: CustomerRow): CustomerAccount => ({
   id: num(r.id),
-  email: r.email,
+  email: r.email ?? null,
   name: r.name,
   emailVerified: r.email_verified,
+  ...(r.mobile ? { mobile: r.mobile } : {}),
+  mobileVerified: Boolean(r.mobile_verified),
   ...(r.phone ? { phone: r.phone } : {}),
   ...(r.address ? { address: r.address } : {}),
   createdAt: iso(r.created_at),
@@ -33,6 +40,10 @@ const toAccount = (r: CustomerRow): CustomerAccount => ({
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const VERIFY_TOKEN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+
+/** An account may sign in once it has verified the email or the mobile it signed up with. */
+export const isAccountVerified = (c: Pick<CustomerAccount, "emailVerified" | "mobileVerified">) =>
+  c.emailVerified || c.mobileVerified;
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const newToken = () => randomBytes(32).toString("base64url");
@@ -59,9 +70,16 @@ export async function createCustomer(input: {
   }
 }
 
-export async function authenticate(email: string, password: string): Promise<CustomerAccount | undefined> {
+/** Signs in with an email or a mobile number (already cleaned, see validation.ts) and password. */
+export async function authenticate(
+  identifier: string | { channel: "email" | "mobile"; value: string },
+  password: string
+): Promise<CustomerAccount | undefined> {
   const db = await getDb();
-  const res = await db.query<CustomerRow>("SELECT * FROM customers WHERE email = $1", [normaliseEmail(email)]);
+  const id = typeof identifier === "string" ? { channel: "email" as const, value: identifier } : identifier;
+  const res = id.channel === "mobile"
+    ? await db.query<CustomerRow>("SELECT * FROM customers WHERE mobile = $1", [id.value])
+    : await db.query<CustomerRow>("SELECT * FROM customers WHERE email = $1", [normaliseEmail(id.value)]);
   const row = res.rows[0];
   if (!row) {
     dummyHash ??= hashPassword("not-a-real-password");
@@ -74,6 +92,12 @@ export async function authenticate(email: string, password: string): Promise<Cus
 export async function getCustomerByEmail(email: string): Promise<CustomerAccount | undefined> {
   const db = await getDb();
   const res = await db.query<CustomerRow>("SELECT * FROM customers WHERE email = $1", [normaliseEmail(email)]);
+  return res.rows[0] ? toAccount(res.rows[0]) : undefined;
+}
+
+export async function getCustomerByMobile(mobile: string): Promise<CustomerAccount | undefined> {
+  const db = await getDb();
+  const res = await db.query<CustomerRow>("SELECT * FROM customers WHERE mobile = $1", [mobile]);
   return res.rows[0] ? toAccount(res.rows[0]) : undefined;
 }
 
@@ -102,7 +126,7 @@ export async function getCustomerBySession(token: string | undefined): Promise<C
   const db = await getDb();
   const res = await db.query<CustomerRow>(
     `SELECT c.* FROM sessions s JOIN customers c ON c.id = s.customer_id
-      WHERE s.token_hash = $1 AND s.expires_at > now() AND c.email_verified = true`,
+      WHERE s.token_hash = $1 AND s.expires_at > now() AND (c.email_verified OR c.mobile_verified)`,
     [sha256(token)]
   );
   return res.rows[0] ? toAccount(res.rows[0]) : undefined;

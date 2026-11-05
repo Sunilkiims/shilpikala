@@ -23,7 +23,7 @@ import { dispatchReplacement, markReplacementDelivered, startReplacement, type R
 import { addHistoryNote, createReturnRequest, getReturnRequest, transitionStatus } from "@/lib/returns/store";
 import { CUSTOMER_CANCELLABLE, ReturnError, type ReturnRequest, type ReturnStatus } from "@/lib/returns/types";
 
-type Customer = { id: number; name: string; email: string; emailVerified: boolean };
+type Customer = { id: number; name: string; email: string | null; emailVerified: boolean };
 
 // ---- customer side --------------------------------------------------------
 
@@ -122,7 +122,7 @@ export async function cancelReturnByCustomer(requestId: string): Promise<ReturnR
 
 export function customerOwnsRequest(customer: Customer, request: ReturnRequest): boolean {
   if (request.customerId === customer.id) return true;
-  return customer.emailVerified && request.customerEmail.toLowerCase() === customer.email.toLowerCase();
+  return customer.emailVerified && !!customer.email && request.customerEmail.toLowerCase() === customer.email.toLowerCase();
 }
 
 // ---- admin side -----------------------------------------------------------

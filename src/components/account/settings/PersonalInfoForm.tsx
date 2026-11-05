@@ -5,7 +5,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field, FormMessage, errorText, fieldClass } from "@/components/forms/fields";
 
-export function PersonalInfoForm({ name, email, phone }: { name: string; email: string; phone?: string }) {
+export function PersonalInfoForm({
+  name, email, mobile, phone,
+}: { name: string; email: string | null; mobile?: string; phone?: string }) {
   const [state, setState] = useState<"idle" | "busy" | "saved" | "error">("idle");
   const [error, setError] = useState<string>();
 
@@ -33,13 +35,23 @@ export function PersonalInfoForm({ name, email, phone }: { name: string; email: 
         <Field label="Full name"><input name="name" required defaultValue={name} maxLength={100} autoComplete="name" className={fieldClass} /></Field>
         <Field label="Phone"><input name="phone" type="tel" defaultValue={phone} maxLength={30} autoComplete="tel" className={fieldClass} /></Field>
       </div>
-      <Field
-        label="Email"
-        hint="Your email is your sign-in and where order updates go, so it can't be changed here. To use a different address, please contact us."
-      >
-        <input value={email} readOnly aria-readonly="true" className={`${fieldClass} cursor-not-allowed bg-earth-brown/5 text-earth-brown/70`} />
-      </Field>
-      <p className="-mt-3 text-xs"><Link href="/contact" className="text-terracotta underline underline-offset-2">Contact us to change your email</Link></p>
+      {email && (
+        <Field
+          label="Email"
+          hint="Your email is your sign-in and where order updates go, so it can't be changed here. To use a different address, please contact us."
+        >
+          <input value={email} readOnly aria-readonly="true" className={`${fieldClass} cursor-not-allowed bg-earth-brown/5 text-earth-brown/70`} />
+        </Field>
+      )}
+      {mobile && (
+        <Field
+          label="Mobile number"
+          hint="Your verified mobile number is your sign-in, so it can't be changed here. To use a different number, please contact us."
+        >
+          <input value={mobile} readOnly aria-readonly="true" className={`${fieldClass} cursor-not-allowed bg-earth-brown/5 text-earth-brown/70`} />
+        </Field>
+      )}
+      <p className="-mt-3 text-xs"><Link href="/contact" className="text-terracotta underline underline-offset-2">Contact us to change your {email ? "email" : "mobile number"}</Link></p>
       {state === "error" && error && <FormMessage tone="error">{error}</FormMessage>}
       {state === "saved" && <FormMessage tone="success">Saved.</FormMessage>}
       <div><Button type="submit" disabled={state === "busy"}>{state === "busy" ? "Saving…" : "Save changes"}</Button></div>

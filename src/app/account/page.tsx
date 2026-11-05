@@ -10,6 +10,7 @@ import { getOrdersForAccount } from "@/lib/orders/store";
 import { formatOrderNumber } from "@/lib/orders/types";
 import { formatPrice } from "@/lib/utils/currency";
 import { ORDER_STATUS_LABEL, formatOrderDate } from "@/components/account/orderFormat";
+import { accountLabel } from "@/lib/auth/mobile";
 
 export const metadata: Metadata = {
   ...buildMetadata({ title: "My Account", path: "/account" }),
@@ -27,12 +28,12 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
   const recent = orders.slice(0, RECENT);
 
   return (
-    <AccountFrame name={customer.name} email={customer.email} active="overview">
+    <AccountFrame name={customer.name} email={accountLabel(customer)} active="overview">
       <p className="text-xs uppercase tracking-widest text-terracotta">My Account</p>
       <h1 className="mt-1 text-3xl text-charcoal break-words sm:text-4xl">Hello, {customer.name}</h1>
-      <p className="mt-2 text-sm text-earth-brown/70 break-all md:hidden">{customer.email}</p>
+      <p className="mt-2 text-sm text-earth-brown/70 break-all md:hidden">{accountLabel(customer)}</p>
 
-      {!customer.emailVerified && (
+      {customer.email && !customer.emailVerified && (
         <p role="note" className="mt-6 max-w-xl border border-gold/40 bg-gold/10 p-4 text-sm text-earth-brown">
           Please confirm your email using the link we sent you. Until then, orders you placed as a
           guest won&apos;t appear here.

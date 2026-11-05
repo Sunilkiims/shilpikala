@@ -15,7 +15,7 @@ type MobileNavProps = {
   links: NavLink[];
 };
 
-type Me = { name: string; email: string } | null;
+type Me = { name: string; email: string | null; mobile?: string } | null;
 
 const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -168,7 +168,7 @@ export function MobileNav({ links }: MobileNavProps) {
                         </span>
                         <div className="min-w-0">
                           <p className="truncate text-base">{me.name}</p>
-                          <p className="truncate text-xs text-ivory/70">{me.email}</p>
+                          <p className="truncate text-xs text-ivory/70">{me.email ?? me.mobile}</p>
                         </div>
                       </div>
                       <Link

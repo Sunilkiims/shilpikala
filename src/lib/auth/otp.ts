@@ -2,21 +2,24 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { getDb } from "@/lib/db";
 import { iso, isUniqueViolation, num } from "@/lib/db/rows";
 import { hashPassword } from "@/lib/auth/password";
-import { createSession, normaliseEmail, type CustomerAccount } from "@/lib/auth/customers";
+import { createSession, normaliseEmail, toAccount, type CustomerAccount, type CustomerRow } from "@/lib/auth/customers";
+import type { Identifier } from "@/lib/auth/validation";
 import { randomUUID } from "node:crypto";
 import { isEmailConfigured, senderFor } from "@/lib/email/config";
 import { deliver } from "@/lib/email/outbox";
 import { accountExistsEmail, otpEmail } from "@/lib/email/templates";
 import { emailLink } from "@/lib/config/emailLinks";
+import { sendOtpSms, smsOtpAvailable } from "@/lib/sms/send";
 
 /**
- * Email one-time codes for registration.
+ * One-time codes for registration, sent by email or by SMS.
  *
  * - The account is NOT created until the right code is entered: until then
- *   the name and (already hashed) password wait in `email_otps`.
+ *   the name and (already hashed) password wait in `email_otps` (sign-up with
+ *   an email) or `mobile_otps` (sign-up with a mobile number).
  * - Codes come from crypto.randomInt, live 5 minutes, work once, and only a
  *   salted SHA-256 is stored (never the code itself).
- * - One row per email: a new code replaces — and so invalidates — the old one.
+ * - One row per email / mobile: a new code replaces — and so invalidates — the old one.
  * - Every limit below is enforced in the database with atomic statements, so
  *   it holds across serverless instances and concurrent requests.
  */
@@ -31,8 +34,18 @@ const CLEANUP_AFTER_MS = 60 * 60 * 1000;
 
 export const generateCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, "0");
 
-const hashCode = (salt: string, email: string, code: string) =>
-  createHash("sha256").update(`${salt}:${email}:${code}`).digest("hex");
+const hashCode = (salt: string, target: string, code: string) =>
+  createHash("sha256").update(`${salt}:${target}:${code}`).digest("hex");
+
+/** Where each channel's pending sign-ups live. Fixed strings only — never user input. */
+const STORE = {
+  email: { table: "email_otps", key: "email" },
+  mobile: { table: "mobile_otps", key: "mobile" },
+} as const;
+
+/** Identifiers arrive already cleaned (validation.ts); emails are lower-cased once more for safety. */
+const canonical = (id: Identifier): Identifier =>
+  id.channel === "email" ? { channel: "email", value: normaliseEmail(id.value) } : id;
 
 const safeEqual = (a: string, b: string) => {
   const x = Buffer.from(a);
@@ -41,7 +54,7 @@ const safeEqual = (a: string, b: string) => {
 };
 
 type OtpRow = {
-  email: string; name: string; password_hash: string; code_salt: string; code_hash: string;
+  name: string; password_hash: string; code_salt: string; code_hash: string;
   expires_at: Date | string; attempts: number; last_sent_at: Date | string;
 };
 
@@ -56,56 +69,60 @@ export type IssueResult =
 async function cleanup(): Promise<void> {
   try {
     const db = await getDb();
-    await db.query("DELETE FROM email_otps WHERE expires_at < $1", [new Date(Date.now() - CLEANUP_AFTER_MS).toISOString()]);
+    const edge = new Date(Date.now() - CLEANUP_AFTER_MS).toISOString();
+    await db.query("DELETE FROM email_otps WHERE expires_at < $1", [edge]);
+    await db.query("DELETE FROM mobile_otps WHERE expires_at < $1", [edge]);
   } catch (error) {
     console.warn("[otp] cleanup failed:", (error as Error).message);
   }
 }
 
 /**
- * Creates (or replaces) the pending registration for `email` with a fresh
- * code — unless the previous code was sent less than a minute ago, or five
- * were already sent this hour. The check and the write are one statement.
+ * Creates (or replaces) the pending registration for this email / mobile with
+ * a fresh code — unless the previous code was sent less than a minute ago, or
+ * five were already sent this hour. The check and the write are one statement.
  */
 export async function issueCode(input: {
-  email: string; name: string; passwordHash: string;
+  identifier: Identifier; name: string; passwordHash: string;
 }): Promise<IssueResult> {
-  const email = normaliseEmail(input.email);
+  const id = canonical(input.identifier);
+  const { table: t, key: k } = STORE[id.channel];
+  const target = id.value;
   const db = await getDb();
   await cleanup();
 
   const now = new Date();
   const code = generateCode();
   const salt = randomBytes(16).toString("hex");
-  const hash = hashCode(salt, email, code);
+  const hash = hashCode(salt, target, code);
   const nowIso = now.toISOString();
   const expires = new Date(now.getTime() + OTP_TTL_MS).toISOString();
   const cooldownEdge = new Date(now.getTime() - OTP_RESEND_COOLDOWN_MS).toISOString();
   const windowEdge = new Date(now.getTime() - SEND_WINDOW_MS).toISOString();
 
   const res = await db.query(
-    `INSERT INTO email_otps (email, name, password_hash, code_salt, code_hash, expires_at, attempts,
-                             last_sent_at, send_window_started_at, sends_in_window)
+    `INSERT INTO ${t} (${k}, name, password_hash, code_salt, code_hash, expires_at, attempts,
+                       last_sent_at, send_window_started_at, sends_in_window)
      VALUES ($1,$2,$3,$4,$5,$6,0,$7,$7,1)
-     ON CONFLICT (email) DO UPDATE SET
+     ON CONFLICT (${k}) DO UPDATE SET
        name = EXCLUDED.name, password_hash = EXCLUDED.password_hash,
        code_salt = EXCLUDED.code_salt, code_hash = EXCLUDED.code_hash,
        expires_at = EXCLUDED.expires_at, attempts = 0, last_sent_at = EXCLUDED.last_sent_at,
-       send_window_started_at = CASE WHEN email_otps.send_window_started_at < $8 THEN EXCLUDED.last_sent_at
-                                     ELSE email_otps.send_window_started_at END,
-       sends_in_window = CASE WHEN email_otps.send_window_started_at < $8 THEN 1
-                              ELSE email_otps.sends_in_window + 1 END
-     WHERE email_otps.last_sent_at <= $9
-       AND (email_otps.send_window_started_at < $8 OR email_otps.sends_in_window < $10)
-     RETURNING email`,
-    [email, input.name, input.passwordHash, salt, hash, expires, nowIso, windowEdge, cooldownEdge, OTP_MAX_SENDS_PER_HOUR]
+       send_window_started_at = CASE WHEN ${t}.send_window_started_at < $8 THEN EXCLUDED.last_sent_at
+                                     ELSE ${t}.send_window_started_at END,
+       sends_in_window = CASE WHEN ${t}.send_window_started_at < $8 THEN 1
+                              ELSE ${t}.sends_in_window + 1 END
+     WHERE ${t}.last_sent_at <= $9
+       AND (${t}.send_window_started_at < $8 OR ${t}.sends_in_window < $10)
+     RETURNING ${k}`,
+    [target, input.name, input.passwordHash, salt, hash, expires, nowIso, windowEdge, cooldownEdge, OTP_MAX_SENDS_PER_HOUR]
   );
   if (res.rows.length > 0) return { status: "issued", code };
 
   // Not written: work out which limit stopped it.
   const cur = await db.query<{ last_sent_at: Date | string; send_window_started_at: Date | string; sends_in_window: number }>(
-    "SELECT last_sent_at, send_window_started_at, sends_in_window FROM email_otps WHERE email = $1",
-    [email]
+    `SELECT last_sent_at, send_window_started_at, sends_in_window FROM ${t} WHERE ${k} = $1`,
+    [target]
   );
   const row = cur.rows[0];
   if (!row) return { status: "cooldown", retryAfterSeconds: 1 }; // vanished mid-request; retry
@@ -121,66 +138,81 @@ export async function issueCode(input: {
  * A code could not be delivered: let the person try again straight away
  * (the failed send still counts toward the hourly cap).
  */
-export async function releaseCooldown(email: string): Promise<void> {
+export async function releaseCooldown(identifier: Identifier): Promise<void> {
+  const id = canonical(identifier);
+  const { table: t, key: k } = STORE[id.channel];
   const db = await getDb();
-  await db.query("UPDATE email_otps SET last_sent_at = $2 WHERE email = $1", [
-    normaliseEmail(email),
+  await db.query(`UPDATE ${t} SET last_sent_at = $2 WHERE ${k} = $1`, [
+    id.value,
     new Date(Date.now() - OTP_RESEND_COOLDOWN_MS - 1000).toISOString(),
   ]);
 }
 
 /** Re-issues a code for an already-pending registration (the "resend" button). */
-export async function reissueCode(emailInput: string): Promise<(IssueResult & { name?: string }) | "no_pending"> {
-  const email = normaliseEmail(emailInput);
+export async function reissueCode(identifier: Identifier): Promise<(IssueResult & { name?: string }) | "no_pending"> {
+  const id = canonical(identifier);
+  const { table: t, key: k } = STORE[id.channel];
   const db = await getDb();
-  const cur = await db.query<OtpRow>("SELECT * FROM email_otps WHERE email = $1", [email]);
+  const cur = await db.query<OtpRow>(`SELECT * FROM ${t} WHERE ${k} = $1`, [id.value]);
   const row = cur.rows[0];
   if (!row) return "no_pending";
-  const result = await issueCode({ email, name: row.name, passwordHash: row.password_hash });
+  const result = await issueCode({ identifier: id, name: row.name, passwordHash: row.password_hash });
   return { ...result, name: row.name };
 }
 
 export type VerifyResult =
   | { ok: true; customer: CustomerAccount; sessionToken: string }
-  | { ok: false; error: "invalid_code" | "expired" | "too_many_attempts" | "email_taken" };
+  | { ok: false; error: "invalid_code" | "expired" | "too_many_attempts" | "email_taken" | "mobile_taken" };
 
 /**
  * Checks a submitted code. Each call atomically spends one attempt (at most
  * five per code), then compares in constant time. A correct code is consumed
  * by a DELETE, so two simultaneous requests can never both use it. Only then
- * is the account created with email_verified = true.
+ * is the account created, with that email / mobile marked verified.
  */
-export async function verifyCode(emailInput: string, code: string): Promise<VerifyResult> {
-  const email = normaliseEmail(emailInput);
+export async function verifyCode(identifier: Identifier, code: string): Promise<VerifyResult> {
+  const id = canonical(identifier);
+  const { table: t, key: k } = STORE[id.channel];
+  const target = id.value;
   const db = await getDb();
   const now = new Date();
 
   const spent = await db.query<OtpRow>(
-    `UPDATE email_otps SET attempts = attempts + 1
-      WHERE email = $1 AND attempts < $2 RETURNING *`,
-    [email, OTP_MAX_ATTEMPTS]
+    `UPDATE ${t} SET attempts = attempts + 1
+      WHERE ${k} = $1 AND attempts < $2 RETURNING *`,
+    [target, OTP_MAX_ATTEMPTS]
   );
   const row = spent.rows[0];
   if (!row) {
-    const exists = await db.query("SELECT 1 FROM email_otps WHERE email = $1", [email]);
+    const exists = await db.query(`SELECT 1 FROM ${t} WHERE ${k} = $1`, [target]);
     return { ok: false, error: exists.rows.length > 0 ? "too_many_attempts" : "invalid_code" };
   }
   if (new Date(iso(row.expires_at)).getTime() <= now.getTime()) {
-    await db.query("DELETE FROM email_otps WHERE email = $1 AND code_hash = $2", [email, row.code_hash]);
+    await db.query(`DELETE FROM ${t} WHERE ${k} = $1 AND code_hash = $2`, [target, row.code_hash]);
     return { ok: false, error: "expired" };
   }
-  if (!safeEqual(hashCode(row.code_salt, email, code), row.code_hash)) {
+  if (!safeEqual(hashCode(row.code_salt, target, code), row.code_hash)) {
     return { ok: false, error: num(row.attempts) >= OTP_MAX_ATTEMPTS ? "too_many_attempts" : "invalid_code" };
   }
 
   // Correct. Consume it (single use) and create the account in one transaction.
   const outcome = await db.transaction(async (tx) => {
     const used = await tx.query(
-      "DELETE FROM email_otps WHERE email = $1 AND code_hash = $2 AND expires_at > $3 RETURNING email",
-      [email, row.code_hash, now.toISOString()]
+      `DELETE FROM ${t} WHERE ${k} = $1 AND code_hash = $2 AND expires_at > $3 RETURNING ${k}`,
+      [target, row.code_hash, now.toISOString()]
     );
     if (used.rows.length === 0) return "gone" as const;
     try {
+      if (id.channel === "mobile") {
+        // The mobile is only ever stored once it has been verified, so any row holding it is taken.
+        const ins = await tx.query<CustomerRow>(
+          `INSERT INTO customers (mobile, name, password_hash, mobile_verified) VALUES ($1,$2,$3,true)
+           ON CONFLICT (mobile) DO NOTHING RETURNING *`,
+          [target, row.name, row.password_hash]
+        );
+        return ins.rows[0] ?? ("taken" as const);
+      }
+      const email = target;
       const existing = await tx.query<{ id: number; email_verified: boolean }>("SELECT id, email_verified FROM customers WHERE email = $1", [email]);
       const found = existing.rows[0];
       let customerRow;
@@ -201,7 +233,7 @@ export async function verifyCode(emailInput: string, code: string): Promise<Veri
         );
         customerRow = ins.rows[0];
       }
-      return customerRow as Record<string, unknown>;
+      return customerRow as CustomerRow;
     } catch (error) {
       if (isUniqueViolation(error)) return "taken" as const;
       throw error;
@@ -209,16 +241,9 @@ export async function verifyCode(emailInput: string, code: string): Promise<Veri
   });
 
   if (outcome === "gone") return { ok: false, error: "invalid_code" };
-  if (outcome === "taken") return { ok: false, error: "email_taken" };
-  const customerId = num(outcome.id as number);
-  const sessionToken = await createSession(customerId);
-  const customer: CustomerAccount = {
-    id: customerId,
-    email: String(outcome.email),
-    name: String(outcome.name),
-    emailVerified: true,
-    createdAt: iso(outcome.created_at as Date | string),
-  };
+  if (outcome === "taken") return { ok: false, error: id.channel === "mobile" ? "mobile_taken" : "email_taken" };
+  const customer = toAccount(outcome);
+  const sessionToken = await createSession(customer.id);
   return { ok: true, customer, sessionToken };
 }
 
@@ -277,8 +302,17 @@ export async function issueCodeForExistingAccount(
   );
   const row = res.rows[0];
   if (!row) return undefined;
-  const result = await issueCode({ email, name: row.name, passwordHash: row.password_hash });
+  const result = await issueCode({ identifier: { channel: "email", value: email }, name: row.name, passwordHash: row.password_hash });
   return { ...result, name: row.name };
 }
 
-export const otpConfigured = () => isEmailConfigured() || process.env.NODE_ENV === "development";
+/** Whether codes can be delivered on this channel (a provider is set up, or this is local development). */
+export const otpConfigured = (channel: Identifier["channel"] = "email") =>
+  channel === "mobile" ? smsOtpAvailable() : isEmailConfigured() || process.env.NODE_ENV === "development";
+
+/** Sends the code over the identifier's channel. Returns false if it could not be sent. */
+export async function sendOtp(identifier: Identifier, name: string, code: string): Promise<boolean> {
+  return identifier.channel === "mobile"
+    ? sendOtpSms(identifier.value, code, OTP_TTL_MS / 60000)
+    : sendOtpEmail(identifier.value, name, code);
+}

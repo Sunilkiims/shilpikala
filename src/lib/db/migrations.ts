@@ -468,4 +468,32 @@ CREATE INDEX offer_products_product_idx ON offer_products(product_id);
 ALTER TABLE ads ADD COLUMN discounted_only BOOLEAN NOT NULL DEFAULT false;
 `,
   },
+  {
+    id: "009_mobile_auth",
+    sql: `
+-- Sign-up and sign-in with a mobile number as well as an email. An account has
+-- an email, a mobile, or both. The mobile is stored in E.164 form (+919876543210)
+-- and is the login identifier; customers.phone stays the free-text contact number.
+ALTER TABLE customers ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE customers ADD COLUMN mobile TEXT UNIQUE;
+ALTER TABLE customers ADD COLUMN mobile_verified BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE customers ADD CONSTRAINT customers_has_login CHECK (email IS NOT NULL OR mobile IS NOT NULL);
+
+-- Pending mobile registrations awaiting the SMS code: same rules as email_otps.
+CREATE TABLE mobile_otps (
+  mobile TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  code_salt TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_sent_at TIMESTAMPTZ NOT NULL,
+  send_window_started_at TIMESTAMPTZ NOT NULL,
+  sends_in_window INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX mobile_otps_expires_idx ON mobile_otps(expires_at);
+`,
+  },
 ];
