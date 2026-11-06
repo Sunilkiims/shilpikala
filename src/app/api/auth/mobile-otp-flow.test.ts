@@ -7,6 +7,27 @@ import { cleanIdentifier } from "@/lib/auth/validation";
 const sendEmail = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock("@/lib/email/send", () => ({ sendEmail }));
 
+// AWS End User Messaging SDK: record each SendTextMessage instead of calling AWS.
+const aws = vi.hoisted(() => ({
+  sends: [] as Array<{ input: Record<string, unknown>; region: string }>,
+  fail: null as null | { name: string; message: string },
+}));
+vi.mock("@aws-sdk/client-pinpoint-sms-voice-v2", () => ({
+  PinpointSMSVoiceV2Client: class {
+    region: string;
+    constructor(config: { region: string }) { this.region = config.region; }
+    async send(command: { input: Record<string, unknown> }) {
+      if (aws.fail) throw Object.assign(new Error(aws.fail.message), { name: aws.fail.name });
+      aws.sends.push({ input: command.input, region: this.region });
+      return { MessageId: "msg-1" };
+    }
+  },
+  SendTextMessageCommand: class {
+    input: Record<string, unknown>;
+    constructor(input: Record<string, unknown>) { this.input = input; }
+  },
+}));
+
 type Handler = (r: Request) => Promise<Response>;
 let register: Handler, resend: Handler, verifyCode: Handler, login: Handler;
 let me: (r: Request) => Promise<Response>;
@@ -35,6 +56,8 @@ beforeEach(async () => {
   sendEmail.mockResolvedValue(true);
   smsCalls = [];
   smsResponse = msg91Ok;
+  aws.sends = [];
+  aws.fail = null;
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("ACCOUNT_EMAIL_FROM", "account@shilpikala.com");
@@ -255,5 +278,66 @@ describe("mobile-only accounts elsewhere", () => {
     const { listReturnsForCustomer } = await import("@/lib/returns/store");
     expect(await getOrdersForAccount(customer)).toEqual([]);
     expect(await listReturnsForCustomer(customer)).toEqual([]);
+  });
+});
+
+describe("AWS End User Messaging", () => {
+  const useAws = () => {
+    vi.stubEnv("SMS_PROVIDER", "aws");
+    vi.stubEnv("AWS_SMS_ORIGINATION_IDENTITY", "SHLPKL");
+    vi.stubEnv("AWS_SMS_IN_ENTITY_ID", "1101111111111111111");
+    vi.stubEnv("AWS_SMS_IN_TEMPLATE_ID", "1107222222222222222");
+    vi.stubEnv("AWS_REGION", "");
+    vi.stubEnv("AWS_SMS_REGION", "");
+  };
+
+  it("sends the DLT-registered text with the India entity and template IDs, and the code verifies", async () => {
+    useAws();
+    expect((await start()).status).toBe(200);
+    expect(smsCalls).toHaveLength(0); // MSG91 not used even though its keys are set
+    expect(aws.sends).toHaveLength(1);
+    const { input, region } = aws.sends[0];
+    expect(region).toBe("ap-south-1");
+    expect(input).toMatchObject({
+      DestinationPhoneNumber: MOBILE,
+      OriginationIdentity: "SHLPKL",
+      MessageType: "TRANSACTIONAL",
+      TimeToLive: 300,
+      DestinationCountryParameters: { IN_ENTITY_ID: "1101111111111111111", IN_TEMPLATE_ID: "1107222222222222222" },
+    });
+    const body = String(input.MessageBody);
+    expect(body).toMatch(/^\d{6} is your ShilpiKala verification code\. It expires in 5 minutes\. Never share it with anyone\.$/);
+    expect((await verifyWith(body.slice(0, 6))).status).toBe(201);
+  });
+
+  it("uses a custom approved wording and region when set", async () => {
+    useAws();
+    vi.stubEnv("AWS_SMS_REGION", "us-east-1");
+    vi.stubEnv("AWS_SMS_CONFIGURATION_SET", "otp-events");
+    vi.stubEnv("SMS_OTP_TEMPLATE", "Your ShilpiKala OTP is {code}. Valid for {minutes} min.");
+    await start();
+    const { input, region } = aws.sends[0];
+    expect(region).toBe("us-east-1");
+    expect(input.ConfigurationSetName).toBe("otp-events");
+    expect(String(input.MessageBody)).toMatch(/^Your ShilpiKala OTP is \d{6}\. Valid for 5 min\.$/);
+  });
+
+  it("an AWS error (e.g. still in the SMS sandbox) returns sms_failed and allows an immediate retry", async () => {
+    useAws();
+    aws.fail = { name: "ValidationException", message: "Destination phone number not verified in sandbox" };
+    const failed = await start();
+    expect(failed.status).toBe(502);
+    expect((await failed.json()).error).toBe("sms_failed");
+    aws.fail = null;
+    expect((await start()).status).toBe(200);
+    expect(aws.sends).toHaveLength(1);
+  });
+
+  it("is not used until the sender ID and both DLT IDs are set", async () => {
+    useAws();
+    vi.stubEnv("AWS_SMS_IN_TEMPLATE_ID", "");
+    const res = await start();
+    expect(res.status).toBe(503);
+    expect(aws.sends).toHaveLength(0);
   });
 });

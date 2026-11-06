@@ -9,12 +9,19 @@ import { siteConfig } from "@/lib/config/site";
  *            whose code variable is MSG91_OTP_VAR, default "OTP"); optional MSG91_SENDER_ID.
  *            Needed for India: commercial SMS there must use a DLT-registered template.
  *  - twilio: TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM (or TWILIO_MESSAGING_SERVICE_SID).
+ *  - aws:    AWS End User Messaging SMS (the successor to Amazon Pinpoint SMS).
+ *            AWS_SMS_ORIGINATION_IDENTITY (your registered sender ID, or its ARN / a pool ID)
+ *            + AWS_SMS_IN_ENTITY_ID + AWS_SMS_IN_TEMPLATE_ID (India DLT registration);
+ *            region from AWS_SMS_REGION / AWS_REGION (default ap-south-1, Mumbai);
+ *            credentials from the usual AWS chain (AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY,
+ *            or an instance role). Optional AWS_SMS_CONFIGURATION_SET for delivery events.
+ *            The text sent is SMS_OTP_TEMPLATE, which must match the DLT template exactly.
  *
- * With neither configured, nothing is sent; in local development the code is
+ * With none configured, nothing is sent; in local development the code is
  * printed to the terminal instead, so sign-up can still be tried.
  */
 
-export type SmsProvider = "msg91" | "twilio";
+export type SmsProvider = "msg91" | "twilio" | "aws";
 
 const env = (name: string) => process.env[name]?.trim() ?? "";
 
@@ -24,8 +31,13 @@ export function smsProvider(): SmsProvider | null {
   const twilioReady = Boolean(
     env("TWILIO_ACCOUNT_SID") && env("TWILIO_AUTH_TOKEN") && (env("TWILIO_FROM") || env("TWILIO_MESSAGING_SERVICE_SID"))
   );
+  const awsReady = Boolean(
+    env("AWS_SMS_ORIGINATION_IDENTITY") && env("AWS_SMS_IN_ENTITY_ID") && env("AWS_SMS_IN_TEMPLATE_ID")
+  );
   if (chosen === "msg91") return msg91Ready ? "msg91" : null;
   if (chosen === "twilio") return twilioReady ? "twilio" : null;
+  if (chosen === "aws") return awsReady ? "aws" : null;
+  if (awsReady) return "aws";
   if (msg91Ready) return "msg91";
   if (twilioReady) return "twilio";
   return null;
@@ -37,6 +49,20 @@ export const isSmsConfigured = () => smsProvider() !== null;
 export const smsOtpAvailable = () => isSmsConfigured() || process.env.NODE_ENV === "development";
 
 const TIMEOUT_MS = 10_000;
+
+/**
+ * The default OTP text. To send it in India, register exactly this wording as
+ * your DLT content template, with {#var#} in place of {code} and {minutes}:
+ *   {#var#} is your ShilpiKala verification code. It expires in {#var#} minutes. Never share it with anyone.
+ * A different approved wording can be set in SMS_OTP_TEMPLATE using {code} and {minutes}.
+ */
+export const DEFAULT_OTP_TEMPLATE = `{code} is your ${siteConfig.name} verification code. It expires in {minutes} minutes. Never share it with anyone.`;
+
+/** The DLT-registered OTP text with the code filled in (used for AWS). */
+export function otpTemplateText(code: string, ttlMinutes: number): string {
+  const template = env("SMS_OTP_TEMPLATE") || DEFAULT_OTP_TEMPLATE;
+  return template.replaceAll("{code}", code).replaceAll("{minutes}", String(ttlMinutes));
+}
 
 /**
  * The text Twilio sends. The last line is the WebOTP / Android SMS Retriever
@@ -81,6 +107,43 @@ async function sendViaMsg91(mobile: string, code: string): Promise<boolean> {
   return true;
 }
 
+type AwsSmsClient = import("@aws-sdk/client-pinpoint-sms-voice-v2").PinpointSMSVoiceV2Client;
+let awsClient: { region: string; client: AwsSmsClient } | undefined;
+
+async function sendViaAws(mobile: string, code: string, ttlMinutes: number): Promise<boolean> {
+  // Loaded only when AWS is the provider, so the other setups don't pay for the SDK.
+  const { PinpointSMSVoiceV2Client, SendTextMessageCommand } = await import("@aws-sdk/client-pinpoint-sms-voice-v2");
+  const region = env("AWS_SMS_REGION") || env("AWS_REGION") || "ap-south-1";
+  if (!awsClient || awsClient.region !== region) {
+    awsClient = { region, client: new PinpointSMSVoiceV2Client({ region, maxAttempts: 2 }) };
+  }
+  try {
+    await awsClient.client.send(
+      new SendTextMessageCommand({
+        DestinationPhoneNumber: mobile,
+        OriginationIdentity: env("AWS_SMS_ORIGINATION_IDENTITY"),
+        MessageBody: otpTemplateText(code, ttlMinutes),
+        MessageType: "TRANSACTIONAL",
+        // Don't deliver a code after it has expired.
+        TimeToLive: Math.max(5, ttlMinutes * 60),
+        DestinationCountryParameters: {
+          IN_ENTITY_ID: env("AWS_SMS_IN_ENTITY_ID"),
+          IN_TEMPLATE_ID: env("AWS_SMS_IN_TEMPLATE_ID"),
+        },
+        ...(env("AWS_SMS_CONFIGURATION_SET") ? { ConfigurationSetName: env("AWS_SMS_CONFIGURATION_SET") } : {}),
+        Context: { purpose: "signup-otp" },
+      }),
+      { abortSignal: AbortSignal.timeout(TIMEOUT_MS) }
+    );
+    return true;
+  } catch (error) {
+    // AWS error names/messages describe the problem (permissions, sandbox, quota), never the code.
+    const e = error as { name?: string; message?: string; Reason?: string };
+    console.error(`[sms] AWS End User Messaging rejected the message: ${e.name ?? "Error"}${e.Reason ? ` (${e.Reason})` : ""}: ${e.message ?? ""}`);
+    return false;
+  }
+}
+
 async function sendViaTwilio(mobile: string, text: string): Promise<boolean> {
   const sid = env("TWILIO_ACCOUNT_SID");
   const form = new URLSearchParams({ To: mobile, Body: text });
@@ -111,11 +174,13 @@ export async function sendOtpSms(mobile: string, code: string, ttlMinutes: numbe
       console.info(`[otp] SMS is not configured — development code for ${mobile}: ${code}`);
       return true;
     }
-    console.error("[sms] No SMS provider is configured (MSG91_* or TWILIO_* variables).");
+    console.error("[sms] No SMS provider is configured (AWS_SMS_*, MSG91_* or TWILIO_* variables).");
     return false;
   }
   try {
-    return provider === "msg91" ? await sendViaMsg91(mobile, code) : await sendViaTwilio(mobile, otpSmsText(code, ttlMinutes));
+    if (provider === "aws") return await sendViaAws(mobile, code, ttlMinutes);
+    if (provider === "msg91") return await sendViaMsg91(mobile, code);
+    return await sendViaTwilio(mobile, otpSmsText(code, ttlMinutes));
   } catch (error) {
     console.error(`[sms] Could not reach ${provider}:`, (error as Error).message);
     return false;

@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   if (!otpConfigured(identifier.channel)) {
     console.error(
       identifier.channel === "mobile"
-        ? "[otp] Cannot register by mobile: SMS sending is not configured (MSG91_* or TWILIO_* variables)."
+        ? "[otp] Cannot register by mobile: SMS sending is not configured (AWS_SMS_*, MSG91_* or TWILIO_* variables)."
         : "[otp] Cannot register: email sending is not configured (RESEND_API_KEY + ACCOUNT_EMAIL_FROM)."
     );
     return NextResponse.json({ error: failed }, { status: 503 });
