@@ -53,7 +53,7 @@ export function SecurityPanel() {
         {pw.state === "saved" && <FormMessage tone="success">Password changed. Other devices have been signed out.</FormMessage>}
         <div className="flex flex-wrap items-center gap-4">
           <Button type="submit" disabled={pw.state === "busy"}>{pw.state === "busy" ? "Updating…" : "Update password"}</Button>
-          <Link href="/account/forgot-password" className="text-sm text-terracotta underline underline-offset-2">Forgot your password?</Link>
+          <Link href="/forgot-password" className="text-sm text-terracotta underline underline-offset-2">Forgot your password?</Link>
         </div>
       </form>
 

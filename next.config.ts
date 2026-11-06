@@ -3,8 +3,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Loaded from node_modules at runtime instead of being bundled: PGlite
   // locates its WASM files relative to its own package, and `pg` has
-  // optional native bindings.
-  serverExternalPackages: ["@electric-sql/pglite", "pg", "pdfkit"],
+  // optional native bindings; argon2 is a native module.
+  serverExternalPackages: ["@electric-sql/pglite", "pg", "pdfkit", "argon2"],
 
   // /shop?category=mandala-art opens that category's browsing page.
   async redirects() {

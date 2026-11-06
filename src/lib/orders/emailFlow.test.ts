@@ -462,12 +462,15 @@ describe("secure invoice downloads", () => {
 });
 
 describe("account emails use the right sender", () => {
-  it("sign-up code and welcome, reset and password-changed emails all come from account@", async () => {
-    const { POST: register } = await import("@/app/api/auth/register/route");
+  it("confirmation code and welcome, reset and password-changed emails all come from account@", async () => {
+    // An older, never-confirmed email account: signing in emails a code first.
+    const created = await auth.createCustomer({ email: "new@example.com", name: "New Person", password: "correct horse battery" });
+    if (created === "email_taken") throw new Error("taken");
+    const { POST: login } = await import("@/app/api/auth/login/route");
     const { POST: registerVerify } = await import("@/app/api/auth/register/verify/route");
     const { POST: forgot } = await import("@/app/api/auth/forgot-password/route");
-    const reg = await register(jsonRequest("http://x", { ip: "198.51.100.10", body: { email: "new@example.com", name: "New Person", password: "correct horse battery" } }));
-    expect(reg.status).toBe(200);
+    const signIn = await login(jsonRequest("http://x", { ip: "198.51.100.10", body: { email: "new@example.com", password: "correct horse battery" } }));
+    expect(signIn.status).toBe(403);
     expect(sendEmail.mock.calls.map((c) => [c[0].from, c[0].subject])).toEqual([
       ["ShilpiKala Account <account@shilpikala.com>", "Verify your email address — ShilpiKala"],
     ]);
@@ -497,13 +500,14 @@ describe("account emails use the right sender", () => {
     expect(sendEmail.mock.calls[0][0]).toMatchObject({ from: "ShilpiKala Account <account@shilpikala.com>", to: "new@example.com" });
   });
 
-  it("sign-up reports a clear error, and creates no account, when the email provider is down", async () => {
+  it("a confirmation code that can't be emailed is a clear error, and no session is given", async () => {
     sendEmail.mockResolvedValue(false);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const { POST: register } = await import("@/app/api/auth/register/route");
-    const res = await register(jsonRequest("http://x", { ip: "198.51.100.20", body: { email: "x@example.com", name: "X Y", password: "correct horse battery" } }));
+    await auth.createCustomer({ email: "x@example.com", name: "X Y", password: "correct horse battery" });
+    const { POST: login } = await import("@/app/api/auth/login/route");
+    const res = await login(jsonRequest("http://x", { ip: "198.51.100.20", body: { email: "x@example.com", password: "correct horse battery" } }));
     expect(res.status).toBe(502);
-    expect(await auth.getCustomerByEmail("x@example.com")).toBeUndefined();
+    expect(res.headers.get("set-cookie")).toBeNull();
   });
 
   it("custom-art requests get a confirmation from hello@ and an alert to the owner", async () => {

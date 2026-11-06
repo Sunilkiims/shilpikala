@@ -1,42 +1,38 @@
 import { publicBaseUrl } from "@/lib/config/emailLinks";
 import { siteConfig } from "@/lib/config/site";
+import { getDb } from "@/lib/db";
+import { maskMobile } from "@/lib/auth/mobile";
+import { awsSmsConfig, awsSmsHint, sendAwsSms } from "@/lib/aws/sms";
 
 /**
- * SMS delivery for one-time codes.
+ * SMS delivery for one-time codes, with every attempt written to `sms_log`
+ * (status, provider message id, error — never the text, which holds the code).
  *
- * Providers (picked by SMS_PROVIDER, or by whichever keys are set):
- *  - msg91:  MSG91_AUTH_KEY + MSG91_OTP_TEMPLATE_ID (a DLT-approved flow template
- *            whose code variable is MSG91_OTP_VAR, default "OTP"); optional MSG91_SENDER_ID.
- *            Needed for India: commercial SMS there must use a DLT-registered template.
+ * Providers (SMS_PROVIDER picks one; otherwise the first that is configured):
+ *  - aws:    AWS End User Messaging SMS — see lib/aws/sms.ts for its settings.
+ *  - msg91:  MSG91_AUTH_KEY + MSG91_OTP_TEMPLATE_ID (DLT flow template whose code
+ *            variable is MSG91_OTP_VAR, default "OTP"); optional MSG91_SENDER_ID.
  *  - twilio: TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM (or TWILIO_MESSAGING_SERVICE_SID).
- *  - aws:    AWS End User Messaging SMS (the successor to Amazon Pinpoint SMS).
- *            AWS_SMS_ORIGINATION_IDENTITY (your registered sender ID, or its ARN / a pool ID)
- *            + AWS_SMS_IN_ENTITY_ID + AWS_SMS_IN_TEMPLATE_ID (India DLT registration);
- *            region from AWS_SMS_REGION / AWS_REGION (default ap-south-1, Mumbai);
- *            credentials from the usual AWS chain (AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY,
- *            or an instance role). Optional AWS_SMS_CONFIGURATION_SET for delivery events.
- *            The text sent is SMS_OTP_TEMPLATE, which must match the DLT template exactly.
  *
- * With none configured, nothing is sent; in local development the code is
- * printed to the terminal instead, so sign-up can still be tried.
+ * With none configured nothing is sent. Only under `npm run dev` (NODE_ENV
+ * "development") is the code printed to the terminal instead, so sign-up can
+ * be tried locally; that never happens in production or tests.
  */
 
-export type SmsProvider = "msg91" | "twilio" | "aws";
+export type SmsProvider = "aws" | "msg91" | "twilio";
 
 const env = (name: string) => process.env[name]?.trim() ?? "";
 
 export function smsProvider(): SmsProvider | null {
   const chosen = env("SMS_PROVIDER").toLowerCase();
+  const awsReady = awsSmsConfig() !== null;
   const msg91Ready = Boolean(env("MSG91_AUTH_KEY") && env("MSG91_OTP_TEMPLATE_ID"));
   const twilioReady = Boolean(
     env("TWILIO_ACCOUNT_SID") && env("TWILIO_AUTH_TOKEN") && (env("TWILIO_FROM") || env("TWILIO_MESSAGING_SERVICE_SID"))
   );
-  const awsReady = Boolean(
-    env("AWS_SMS_ORIGINATION_IDENTITY") && env("AWS_SMS_IN_ENTITY_ID") && env("AWS_SMS_IN_TEMPLATE_ID")
-  );
+  if (chosen === "aws") return awsReady ? "aws" : null;
   if (chosen === "msg91") return msg91Ready ? "msg91" : null;
   if (chosen === "twilio") return twilioReady ? "twilio" : null;
-  if (chosen === "aws") return awsReady ? "aws" : null;
   if (awsReady) return "aws";
   if (msg91Ready) return "msg91";
   if (twilioReady) return "twilio";
@@ -76,10 +72,12 @@ export function otpSmsText(code: string, ttlMinutes: number): string {
     /* no usable site URL: skip the autofill line */
   }
   const autofill = host && host !== "localhost" ? `\n\n@${host} #${code}` : "";
-  return `${code} is your ${siteConfig.name} verification code. It expires in ${ttlMinutes} minutes. Never share it with anyone.${autofill}`;
+  return `${otpTemplateText(code, ttlMinutes)}${autofill}`;
 }
 
-async function sendViaMsg91(mobile: string, code: string): Promise<boolean> {
+type Outcome = { ok: boolean; status: "ACCEPTED" | "FAILED" | "DRY_RUN" | "DEV_CONSOLE"; messageId?: string | null; errorCode?: string; errorMessage?: string };
+
+async function sendViaMsg91(mobile: string, code: string): Promise<Outcome> {
   const templateId = env("MSG91_OTP_TEMPLATE_ID");
   const recipient: Record<string, string> = {
     mobiles: mobile.replace(/^\+/, ""), // MSG91 wants 919876543210
@@ -100,51 +98,12 @@ async function sendViaMsg91(mobile: string, code: string): Promise<boolean> {
   });
   const data = (await res.json().catch(() => ({}))) as { type?: string; message?: string };
   if (!res.ok || data.type !== "success") {
-    // MSG91's message is an error description, never the code.
-    console.error(`[sms] MSG91 rejected the message (HTTP ${res.status}): ${data.message ?? "no details"}`);
-    return false;
+    return { ok: false, status: "FAILED", errorCode: `HTTP_${res.status}`, errorMessage: data.message ?? "no details" };
   }
-  return true;
+  return { ok: true, status: "ACCEPTED", messageId: data.message ?? null };
 }
 
-type AwsSmsClient = import("@aws-sdk/client-pinpoint-sms-voice-v2").PinpointSMSVoiceV2Client;
-let awsClient: { region: string; client: AwsSmsClient } | undefined;
-
-async function sendViaAws(mobile: string, code: string, ttlMinutes: number): Promise<boolean> {
-  // Loaded only when AWS is the provider, so the other setups don't pay for the SDK.
-  const { PinpointSMSVoiceV2Client, SendTextMessageCommand } = await import("@aws-sdk/client-pinpoint-sms-voice-v2");
-  const region = env("AWS_SMS_REGION") || env("AWS_REGION") || "ap-south-1";
-  if (!awsClient || awsClient.region !== region) {
-    awsClient = { region, client: new PinpointSMSVoiceV2Client({ region, maxAttempts: 2 }) };
-  }
-  try {
-    await awsClient.client.send(
-      new SendTextMessageCommand({
-        DestinationPhoneNumber: mobile,
-        OriginationIdentity: env("AWS_SMS_ORIGINATION_IDENTITY"),
-        MessageBody: otpTemplateText(code, ttlMinutes),
-        MessageType: "TRANSACTIONAL",
-        // Don't deliver a code after it has expired.
-        TimeToLive: Math.max(5, ttlMinutes * 60),
-        DestinationCountryParameters: {
-          IN_ENTITY_ID: env("AWS_SMS_IN_ENTITY_ID"),
-          IN_TEMPLATE_ID: env("AWS_SMS_IN_TEMPLATE_ID"),
-        },
-        ...(env("AWS_SMS_CONFIGURATION_SET") ? { ConfigurationSetName: env("AWS_SMS_CONFIGURATION_SET") } : {}),
-        Context: { purpose: "signup-otp" },
-      }),
-      { abortSignal: AbortSignal.timeout(TIMEOUT_MS) }
-    );
-    return true;
-  } catch (error) {
-    // AWS error names/messages describe the problem (permissions, sandbox, quota), never the code.
-    const e = error as { name?: string; message?: string; Reason?: string };
-    console.error(`[sms] AWS End User Messaging rejected the message: ${e.name ?? "Error"}${e.Reason ? ` (${e.Reason})` : ""}: ${e.message ?? ""}`);
-    return false;
-  }
-}
-
-async function sendViaTwilio(mobile: string, text: string): Promise<boolean> {
+async function sendViaTwilio(mobile: string, text: string): Promise<Outcome> {
   const sid = env("TWILIO_ACCOUNT_SID");
   const form = new URLSearchParams({ To: mobile, Body: text });
   if (env("TWILIO_MESSAGING_SERVICE_SID")) form.set("MessagingServiceSid", env("TWILIO_MESSAGING_SERVICE_SID"));
@@ -158,31 +117,66 @@ async function sendViaTwilio(mobile: string, text: string): Promise<boolean> {
     body: form,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { code?: number; message?: string };
-    console.error(`[sms] Twilio rejected the message (HTTP ${res.status}, code ${data.code ?? "?"}): ${data.message ?? "no details"}`);
-    return false;
-  }
-  return true;
+  const data = (await res.json().catch(() => ({}))) as { sid?: string; code?: number; message?: string };
+  if (!res.ok) return { ok: false, status: "FAILED", errorCode: `HTTP_${res.status}:${data.code ?? "?"}`, errorMessage: data.message ?? "no details" };
+  return { ok: true, status: "ACCEPTED", messageId: data.sid ?? null };
 }
 
-/** Sends a one-time code by SMS. Returns false if it could not be sent. The code is never logged in production. */
-export async function sendOtpSms(mobile: string, code: string, ttlMinutes: number): Promise<boolean> {
+async function logSms(purpose: string, mobile: string, provider: string, outcome: Outcome): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.query(
+      `INSERT INTO sms_log (purpose, mobile_masked, provider, status, provider_message_id, error_code, error_message)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [purpose, maskMobile(mobile), provider, outcome.status, outcome.messageId ?? null, outcome.errorCode ?? null, outcome.errorMessage?.slice(0, 500) ?? null]
+    );
+  } catch (error) {
+    console.warn("[sms] could not write sms_log:", (error as Error).message);
+  }
+}
+
+/**
+ * Sends a one-time code by SMS and logs the attempt. Returns false if it could
+ * not be sent. The code itself is never logged (except the development-only
+ * terminal fallback described above).
+ */
+export async function sendOtpSms(mobile: string, code: string, ttlMinutes: number, purpose = "REGISTRATION"): Promise<boolean> {
   const provider = smsProvider();
   if (!provider) {
     if (process.env.NODE_ENV === "development") {
       console.info(`[otp] SMS is not configured — development code for ${mobile}: ${code}`);
+      await logSms(purpose, mobile, "dev-console", { ok: true, status: "DEV_CONSOLE" });
       return true;
     }
     console.error("[sms] No SMS provider is configured (AWS_SMS_*, MSG91_* or TWILIO_* variables).");
+    await logSms(purpose, mobile, "none", { ok: false, status: "FAILED", errorCode: "NotConfigured" });
     return false;
   }
+
+  let outcome: Outcome;
   try {
-    if (provider === "aws") return await sendViaAws(mobile, code, ttlMinutes);
-    if (provider === "msg91") return await sendViaMsg91(mobile, code);
-    return await sendViaTwilio(mobile, otpSmsText(code, ttlMinutes));
+    if (provider === "aws") {
+      const r = await sendAwsSms({ to: mobile, body: otpTemplateText(code, ttlMinutes), ttlSeconds: ttlMinutes * 60, purpose });
+      outcome = r.ok
+        ? { ok: true, status: r.dryRun ? "DRY_RUN" : "ACCEPTED", messageId: r.messageId }
+        : { ok: false, status: "FAILED", errorCode: r.errorCode, errorMessage: r.errorMessage };
+      if (!r.ok) {
+        const hint = awsSmsHint(r.errorCode, r.errorMessage);
+        console.error(`[sms] AWS End User Messaging rejected the message: ${r.errorCode}: ${r.errorMessage}${hint ? `\n  Hint: ${hint}` : ""}`);
+      } else if (r.dryRun) {
+        console.info("[sms] AWS_SMS_DRY_RUN is on: AWS validated the message but did not deliver it.");
+      }
+    } else if (provider === "msg91") {
+      outcome = await sendViaMsg91(mobile, code);
+      if (!outcome.ok) console.error(`[sms] MSG91 rejected the message (${outcome.errorCode}): ${outcome.errorMessage}`);
+    } else {
+      outcome = await sendViaTwilio(mobile, otpSmsText(code, ttlMinutes));
+      if (!outcome.ok) console.error(`[sms] Twilio rejected the message (${outcome.errorCode}): ${outcome.errorMessage}`);
+    }
   } catch (error) {
+    outcome = { ok: false, status: "FAILED", errorCode: (error as Error).name || "Error", errorMessage: (error as Error).message };
     console.error(`[sms] Could not reach ${provider}:`, (error as Error).message);
-    return false;
   }
+  await logSms(purpose, mobile, provider, outcome);
+  return outcome.ok;
 }

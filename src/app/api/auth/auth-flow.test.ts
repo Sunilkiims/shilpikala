@@ -10,7 +10,7 @@ let ipCounter = 0;
 const ip = () => `198.51.100.${++ipCounter % 250}`;
 
 type Handler = (r: Request) => Promise<Response>;
-let register: Handler, registerVerify: Handler, login: Handler, logout: Handler, forgot: Handler, reset: Handler, verify: Handler;
+let login: Handler, logout: Handler, forgot: Handler, reset: Handler, verify: Handler;
 let profile: Handler;
 let customers: typeof import("@/lib/auth/customers");
 let session: typeof import("@/lib/auth/session");
@@ -21,8 +21,6 @@ beforeEach(async () => {
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("ACCOUNT_EMAIL_FROM", "account@shilpikala.com");
   vi.stubEnv("SITE_URL", "https://shop.example.com");
-  ({ POST: register } = await import("@/app/api/auth/register/route"));
-  ({ POST: registerVerify } = await import("@/app/api/auth/register/verify/route"));
   ({ POST: login } = await import("@/app/api/auth/login/route"));
   ({ POST: logout } = await import("@/app/api/auth/logout/route"));
   ({ POST: forgot } = await import("@/app/api/auth/forgot-password/route"));
@@ -37,18 +35,18 @@ afterEach(() => {
   cleanup();
 });
 
-/** The six-digit code from the most recent verification email. */
-function lastCode(): string {
-  const mail = [...sendEmail.mock.calls].map((c) => c[0]).reverse().find((m) => m.subject.startsWith("Verify your email address"));
-  return /code is: (\d{6})/.exec(mail.text)![1];
-}
-
-/** Full sign-up: request a code, enter it, get the signed-in response (201 + cookie). */
-async function reg(over: Record<string, unknown> = {}, address = ip()) {
+/**
+ * A confirmed email account, signed in: new sign-ups use a mobile number
+ * (see mobile-auth.test.ts); email accounts are the existing customers.
+ */
+async function reg(over: { email?: string; name?: string; password?: string } = {}, address = ip()) {
   const body = { email: "Jane@Example.com", name: "Jane", password: "a-good-password", ...over };
-  const started = await register(jsonRequest("http://x/api/auth/register", { ip: address, body }));
-  expect(started.status).toBe(200);
-  return registerVerify(jsonRequest("http://x/api/auth/register/verify", { ip: address, body: { email: body.email, code: lastCode() } }));
+  const created = await customers.createCustomer(body);
+  if (created === "email_taken") throw new Error("taken");
+  await customers.markEmailVerified(created.id);
+  const res = await login(jsonRequest("http://x/api/auth/login", { ip: address, body: { email: body.email, password: body.password } }));
+  expect(res.status).toBe(200);
+  return res;
 }
 
 function cookieFrom(response: Response): string {

@@ -58,20 +58,15 @@ All are documented in [`.env.example`](./.env.example). **Never commit real valu
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Yes | Protects `/admin` and `/api/admin` (HTTP Basic). If either is empty the admin stays locked. Use a long random password. |
 | `RESEND_API_KEY`, `ORDER_EMAIL_FROM`, `INVOICE_EMAIL_FROM`, `ACCOUNT_EMAIL_FROM` | For email | Order, shipping, verification and reset emails. Without them the site works but sends nothing. |
 | `ADMIN_NOTIFICATION_EMAIL` | No | Receives new-order and new-inquiry alerts. |
-| `SMS_PROVIDER=aws`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SMS_ORIGINATION_IDENTITY`, `AWS_SMS_IN_ENTITY_ID`, `AWS_SMS_IN_TEMPLATE_ID` (optional `AWS_SMS_REGION`, default `ap-south-1`; `AWS_SMS_CONFIGURATION_SET`; `SMS_OTP_TEMPLATE`) | For mobile sign-up (AWS) | Sends the 6-digit sign-up code with **AWS End User Messaging SMS** (Amazon Pinpoint's successor). See "SMS with AWS" below. |
+| `AUTH_SECRET` | **Yes (prod)** | 32+ random characters (`openssl rand -base64 48`). Keys the hashes of one-time SMS codes. Without it, mobile sign-up, sign-in codes and SMS password reset answer 503. |
+| `SMS_PROVIDER=aws`, `AWS_REGION` (default `ap-south-1`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SMS_SENDER_ID`, `AWS_SMS_ENTITY_ID`, `AWS_SMS_TEMPLATE_ID` (optional `AWS_SMS_CONFIGURATION_SET`, `AWS_SMS_DRY_RUN`, `SMS_OTP_TEMPLATE`) | For mobile sign-up | SMS codes through **AWS End User Messaging SMS**. See [docs/MOBILE-AUTH.md](docs/MOBILE-AUTH.md). |
 | `MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE_ID` (optional `MSG91_OTP_VAR`, default `OTP`; `MSG91_SENDER_ID`) | For mobile sign-up | Sends the 6-digit sign-up code by SMS. The template must be a DLT-approved MSG91 flow template containing the code variable (e.g. `##OTP##`). |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | Alternative to MSG91 | Sends the SMS code through Twilio instead. `SMS_PROVIDER=msg91` or `twilio` picks one when both are set. With neither, mobile sign-up is unavailable (in `npm run dev` the code is printed to the terminal instead). |
 
-### SMS with AWS End User Messaging
+### Sign-in, sign-up and SMS codes
 
-1. **DLT (India):** register your business (entity ID), a 6-character sender ID header, and this content template, as a *Service Implicit* template:
-   `{#var#} is your ShilpiKala verification code. It expires in {#var#} minutes. Never share it with anyone.`
-   If you register different wording, put it in `SMS_OTP_TEMPLATE` with `{code}` and `{minutes}` where the variables go. The text must match the template exactly or carriers drop it.
-2. **AWS console → AWS End User Messaging SMS (region Asia Pacific (Mumbai)):** request a sender ID for India with your DLT entity ID and template ID, then **request production access** and raise the monthly SMS spend limit. New accounts start in the SMS sandbox, which only delivers to numbers you verify there.
-3. **IAM:** create a user (or role) allowed only `sms-voice:SendTextMessage`, and put its keys in `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
-4. Set `SMS_PROVIDER=aws`, `AWS_SMS_ORIGINATION_IDENTITY` (the sender ID, or its ARN), `AWS_SMS_IN_ENTITY_ID` and `AWS_SMS_IN_TEMPLATE_ID`, then restart.
-
-Codes are sent as `TRANSACTIONAL` with a 5-minute time-to-live, so an SMS that is delayed is never delivered after the code has expired. If AWS refuses a message, the reason is in the server log (`[sms] AWS End User Messaging rejected the message…`) and the customer sees "We couldn't send the SMS".
+New customers register with a mobile number verified by SMS; existing email customers keep signing in with their email.
+How it works, every setting, the AWS / DLT setup and the security checklist are in [docs/MOBILE-AUTH.md](docs/MOBILE-AUTH.md).
 
 ## 3. Database
 
@@ -79,7 +74,7 @@ Codes are sent as `TRANSACTIONAL` with a 5-minute time-to-live, so an SMS that i
 
 * PostgreSQL 13+ via `pg` (production) or PGlite (dev/test/build). Same SQL, same schema.
 * Migrations live in `src/lib/db/migrations.ts` and are applied automatically on first use under an advisory lock, so several instances starting together are safe. Applied migrations are recorded in `schema_migrations`.
-* Tables: `categories`, `products`, `product_categories`, `product_images` (photo bytes), `customers`, `sessions`, `auth_tokens`, `email_otps`, `mobile_otps`, `orders`, `pending_orders`, `unreconciled_payments`, `reviews`, `inquiries`, `blog_posts`, `meta`.
+* Tables: `categories`, `products`, `product_categories`, `product_images` (photo bytes), `customers`, `sessions`, `auth_tokens`, `email_otps`, `otp_verifications`, `sms_log`, `auth_audit_log`, `rate_limits`, `orders`, `pending_orders`, `unreconciled_payments`, `reviews`, `inquiries`, `blog_posts`, `meta`.
 * The starter catalogue (`src/data/`) is inserted **once** per database; deleting all products later does not bring it back.
 
 ### 3.2 Making sure data goes to PostgreSQL

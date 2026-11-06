@@ -17,7 +17,7 @@ const linkClass = "text-terracotta underline underline-offset-2 hover:text-terra
 
 export default async function OrdersPage() {
   const customer = await getCurrentCustomer();
-  if (!customer) return <SignedOutPrompt />;
+  if (!customer) return <SignedOutPrompt next="/account/orders" />;
   const [orders, returns] = await Promise.all([getOrdersForAccount(customer), listReturnsForCustomer(customer)]);
 
   return (

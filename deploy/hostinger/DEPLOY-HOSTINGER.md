@@ -136,6 +136,17 @@ NEON_URL='postgres://...your Neon string...' bash /var/www/shilpikala/deploy/hos
 If it only has test data, skip this and start fresh. Then upload your product photos again in the admin
 (they are shrunk automatically).
 
+## 13. Mobile sign-in by SMS (AWS)
+
+Customers register and reset passwords with an SMS code. Before it works you need DLT approval and
+AWS End User Messaging set up, then the `AUTH_SECRET` and `AWS_*` lines in `.env.production`.
+Step-by-step instructions: [docs/MOBILE-AUTH.md](../../docs/MOBILE-AUTH.md). On a server set up before
+this change, add the key once:
+
+```
+echo "AUTH_SECRET=$(openssl rand -base64 48 | tr -d '\n')" >> /var/www/shilpikala/.env.production
+```
+
 ## Troubleshooting
 
 | Problem | What to run |

@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "My Wishlist", robots: { index: false
 
 export default async function AccountWishlistPage() {
   const customer = await getCurrentCustomer();
-  if (!customer) return <SignedOutPrompt />;
+  if (!customer) return <SignedOutPrompt next="/account/wishlist" />;
 
   // Always the signed-in customer's own rows; products come from the live catalogue,
   // so price and stock here match the shop. Products that were deleted are skipped.

@@ -1,24 +1,30 @@
 import { NextResponse } from "next/server";
-import { limitAttempts, readJson } from "@/lib/auth/guard";
+import { limitAttempts, readJson, rejectCrossSite } from "@/lib/auth/guard";
 import { identifierError, identifierFromBody } from "@/lib/auth/validation";
 import { sessionCookieHeader } from "@/lib/auth/session";
-import { verifyCode } from "@/lib/auth/otp";
+import { verifyCode } from "@/lib/auth/emailOtp";
 import { emailLink } from "@/lib/config/emailLinks";
 import { senderFor } from "@/lib/email/config";
 import { deliver } from "@/lib/email/outbox";
 import { welcomeEmail } from "@/lib/email/templates";
 
-const STATUS = { invalid_code: 400, expired: 400, too_many_attempts: 429, email_taken: 409, mobile_taken: 409 } as const;
+const STATUS = { invalid_code: 400, expired: 400, too_many_attempts: 429, email_taken: 409 } as const;
 
-/** Step 2 of sign-up: the right code creates the verified account and signs the person in. */
+/**
+ * Emailed codes for older email accounts that never confirmed their address
+ * (signing in to one emails a code; this checks it and signs the person in).
+ * Mobile numbers use /api/auth/verify-otp.
+ */
 export async function POST(request: Request) {
+  const blocked = await rejectCrossSite(request);
+  if (blocked) return blocked;
   const limited = limitAttempts(request, "otp-verify", 30, 15 * 60 * 1000);
   if (limited) return limited;
 
   const body = await readJson(request);
   const identifier = identifierFromBody(body);
   const code = typeof body?.code === "string" ? body.code.trim() : "";
-  if (!identifier) return NextResponse.json({ error: identifierError(body) }, { status: 400 });
+  if (!identifier || identifier.channel !== "email") return NextResponse.json({ error: identifier ? "invalid_email" : identifierError(body) }, { status: 400 });
   if (!/^\d{6}$/.test(code)) return NextResponse.json({ error: "invalid_code" }, { status: 400 });
 
   const result = await verifyCode(identifier, code);

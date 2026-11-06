@@ -1,26 +1,30 @@
 import Link from "next/link";
 import { Container } from "@/components/ui/Container";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/ui/icons";
-import { LogoutButton, SignInRegister } from "@/components/account/AuthForms";
+import { redirect } from "next/navigation";
+import { LogoutButton } from "@/components/account/AuthForms";
+import { AuthShell } from "@/components/auth/AuthShell";
+import { LoginForm } from "@/components/auth/AuthFlows";
 import { ACCOUNT_SECTIONS, OVERVIEW_ITEM, type AccountSection } from "@/components/account/accountNav";
 import { cn } from "@/lib/utils/cn";
 
 /** Shown by every account page when nobody is signed in. */
-export function SignedOutPrompt({ mode }: { mode?: string | string[] }) {
+export function SignedOutPrompt({ mode, next = "/account" }: { mode?: string | string[]; next?: string }) {
+  if (mode === "register") redirect("/register");
   return (
-    <Container className="py-12 sm:py-16">
-      <h1 className="text-3xl text-charcoal sm:text-4xl">My account</h1>
-      <p className="mt-3 max-w-md text-sm text-earth-brown/75">
-        Sign in to see your orders, wishlist and saved delivery details. You can also{" "}
-        <Link href="/track-order" className="text-terracotta underline underline-offset-2 hover:text-terracotta-deep">
-          track an order
-        </Link>{" "}
-        without an account.
-      </p>
-      <div className="mt-8">
-        <SignInRegister initialMode={mode === "register" ? "register" : "login"} />
-      </div>
-    </Container>
+    <AuthShell
+      title="Sign in to your account"
+      subtitle={
+        <>
+          See your orders, wishlist and saved delivery details. You can also{" "}
+          <Link href="/track-order" className="text-terracotta underline underline-offset-2 hover:text-terracotta-deep">track an order</Link>{" "}
+          without an account.
+        </>
+      }
+      footer={<>New to ShilpiKala? <Link href="/register" className="text-terracotta underline underline-offset-2 hover:text-terracotta-deep">Create an account</Link></>}
+    >
+      <LoginForm next={next} />
+    </AuthShell>
   );
 }
 

@@ -496,4 +496,81 @@ CREATE TABLE mobile_otps (
 CREATE INDEX mobile_otps_expires_idx ON mobile_otps(expires_at);
 `,
   },
+  {
+    id: "010_mobile_otp_auth",
+    sql: `
+-- Mobile OTP authentication: verify the number first, then create the account
+-- (or reset the password). Replaces mobile_otps from 009.
+DROP TABLE IF EXISTS mobile_otps;
+
+-- One row per (purpose, mobile). Only a keyed hash (HMAC with AUTH_SECRET) of
+-- the code is stored. A correct code marks the row verified and issues a
+-- short-lived ticket (only its SHA-256 is stored); creating the account or
+-- setting the new password consumes the ticket, once, inside a transaction.
+CREATE TABLE otp_verifications (
+  id SERIAL PRIMARY KEY,
+  purpose TEXT NOT NULL CHECK (purpose IN ('REGISTRATION','PASSWORD_RESET','ADD_MOBILE')),
+  mobile TEXT NOT NULL,
+  customer_id INTEGER REFERENCES customers(id) ON DELETE CASCADE,
+  code_salt TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_sent_at TIMESTAMPTZ NOT NULL,
+  send_window_started_at TIMESTAMPTZ NOT NULL,
+  sends_in_window INTEGER NOT NULL DEFAULT 1,
+  verified_at TIMESTAMPTZ,
+  ticket_hash TEXT UNIQUE,
+  ticket_expires_at TIMESTAMPTZ,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (purpose, mobile)
+);
+CREATE INDEX otp_verifications_expires_idx ON otp_verifications(expires_at);
+
+-- Every SMS attempt. The message text (which contains the code) is never stored.
+CREATE TABLE sms_log (
+  id SERIAL PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  mobile_masked TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('ACCEPTED','FAILED','DRY_RUN','DEV_CONSOLE')),
+  provider_message_id TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX sms_log_created_idx ON sms_log(created_at);
+
+-- Security events (sign-ins, codes, resets). Never passwords, codes or tokens.
+CREATE TABLE auth_audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  event TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('success','failure','blocked')),
+  customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  subject TEXT,
+  ip TEXT,
+  user_agent TEXT,
+  detail JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX auth_audit_log_created_idx ON auth_audit_log(created_at);
+CREATE INDEX auth_audit_log_customer_idx ON auth_audit_log(customer_id);
+
+-- Fixed-window counters for rate limits, shared by every server process.
+CREATE TABLE rate_limits (
+  key TEXT PRIMARY KEY,
+  window_start TIMESTAMPTZ NOT NULL,
+  count INTEGER NOT NULL
+);
+CREATE INDEX rate_limits_window_idx ON rate_limits(window_start);
+
+ALTER TABLE sessions ADD COLUMN ip TEXT;
+ALTER TABLE sessions ADD COLUMN user_agent TEXT;
+ALTER TABLE sessions ADD COLUMN persistent BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE customers ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+`,
+  },
 ];

@@ -199,7 +199,7 @@ export function MobileNav({ links }: MobileNavProps) {
                           Login
                         </Link>
                         <Link
-                          href="/account?mode=register"
+                          href="/register"
                           onClick={() => setOpen(false)}
                           className="flex min-h-11 items-center justify-center rounded-sm border border-ivory/60 px-3 text-sm font-medium text-ivory transition-colors hover:bg-ivory/10"
                         >

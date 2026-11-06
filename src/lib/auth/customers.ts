@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Address } from "@/types/catalog";
 import { getDb } from "@/lib/db";
 import { iso, isUniqueViolation, num } from "@/lib/db/rows";
-import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import type { Db } from "@/lib/db/client";
+import { hashPassword, needsRehash, verifyPassword } from "@/lib/auth/password";
 
 export type CustomerAccount = {
   id: number;
@@ -38,6 +39,8 @@ export const toAccount = (r: CustomerRow): CustomerAccount => ({
 });
 
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Without "remember me": the cookie ends with the browser session, the server session after a day. */
+export const SHORT_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const VERIFY_TOKEN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 
@@ -86,7 +89,18 @@ export async function authenticate(
     await verifyPassword(password, await dummyHash);
     return undefined;
   }
-  return (await verifyPassword(password, row.password_hash)) ? toAccount(row) : undefined;
+  if (!(await verifyPassword(password, row.password_hash))) return undefined;
+  // Older scrypt hashes (and Argon2 with outdated settings) are upgraded now that the password is known.
+  if (needsRehash(row.password_hash)) {
+    try {
+      await db.query("UPDATE customers SET password_hash = $2, updated_at = now() WHERE id = $1 AND password_hash = $3", [
+        row.id, await hashPassword(password), row.password_hash,
+      ]);
+    } catch (error) {
+      console.warn("[auth] password rehash failed:", (error as Error).message);
+    }
+  }
+  return toAccount(row);
 }
 
 export async function getCustomerByEmail(email: string): Promise<CustomerAccount | undefined> {
@@ -101,6 +115,43 @@ export async function getCustomerByMobile(mobile: string): Promise<CustomerAccou
   return res.rows[0] ? toAccount(res.rows[0]) : undefined;
 }
 
+/**
+ * Creates a mobile account whose number was just verified (call inside the
+ * transaction that consumed the OTP ticket). The mobile is unique, so a second
+ * registration of the same number can't happen, even concurrently.
+ */
+export async function createVerifiedMobileCustomer(
+  tx: Db,
+  input: { mobile: string; name: string; passwordHash: string }
+): Promise<CustomerAccount | "mobile_taken"> {
+  const res = await tx.query<CustomerRow>(
+    `INSERT INTO customers (mobile, name, password_hash, mobile_verified) VALUES ($1,$2,$3,true)
+     ON CONFLICT (mobile) DO NOTHING RETURNING *`,
+    [input.mobile, input.name, input.passwordHash]
+  );
+  return res.rows[0] ? toAccount(res.rows[0]) : "mobile_taken";
+}
+
+/** Sets a new password hash and signs out every session (inside the caller's transaction). */
+export async function replacePasswordHash(tx: Db, customerId: number, passwordHash: string): Promise<void> {
+  await tx.query("UPDATE customers SET password_hash = $2, updated_at = now() WHERE id = $1", [customerId, passwordHash]);
+  await tx.query("DELETE FROM sessions WHERE customer_id = $1", [customerId]);
+}
+
+/** Adds a verified mobile to an account that has none. */
+export async function addVerifiedMobile(tx: Db, customerId: number, mobile: string): Promise<"ok" | "mobile_taken" | "has_mobile"> {
+  try {
+    const res = await tx.query(
+      "UPDATE customers SET mobile = $2, mobile_verified = true, updated_at = now() WHERE id = $1 AND mobile IS NULL RETURNING id",
+      [customerId, mobile]
+    );
+    return res.rows.length > 0 ? "ok" : "has_mobile";
+  } catch (error) {
+    if (isUniqueViolation(error)) return "mobile_taken";
+    throw error;
+  }
+}
+
 export async function getCustomerById(id: number): Promise<CustomerAccount | undefined> {
   const db = await getDb();
   const res = await db.query<CustomerRow>("SELECT * FROM customers WHERE id = $1", [id]);
@@ -109,14 +160,30 @@ export async function getCustomerById(id: number): Promise<CustomerAccount | und
 
 // ---- sessions -------------------------------------------------------
 
-/** Returns the raw token (goes in the cookie); only its hash is stored. */
-export async function createSession(customerId: number): Promise<string> {
+/**
+ * Returns the raw token (goes in the cookie); only its hash is stored.
+ * Pass `replaces` (the token from the request's cookie, if any) to rotate:
+ * the old session is deleted so a token planted before sign-in is useless after it.
+ */
+export async function createSession(
+  customerId: number,
+  options: { persistent?: boolean; request?: Request; replaces?: string } = {}
+): Promise<string> {
   const db = await getDb();
   const token = newToken();
+  const persistent = options.persistent ?? true;
   await db.query("DELETE FROM sessions WHERE expires_at < now()");
+  if (options.replaces) await db.query("DELETE FROM sessions WHERE token_hash = $1", [sha256(options.replaces)]);
   await db.query(
-    "INSERT INTO sessions (token_hash, customer_id, expires_at) VALUES ($1,$2,$3)",
-    [sha256(token), customerId, new Date(Date.now() + SESSION_TTL_MS).toISOString()]
+    "INSERT INTO sessions (token_hash, customer_id, expires_at, persistent, ip, user_agent) VALUES ($1,$2,$3,$4,$5,$6)",
+    [
+      sha256(token),
+      customerId,
+      new Date(Date.now() + (persistent ? SESSION_TTL_MS : SHORT_SESSION_TTL_MS)).toISOString(),
+      persistent,
+      options.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64) ?? null,
+      options.request?.headers.get("user-agent")?.slice(0, 300) ?? null,
+    ]
   );
   return token;
 }
@@ -175,10 +242,7 @@ export async function markEmailVerified(customerId: number): Promise<void> {
 export async function setPassword(customerId: number, password: string): Promise<void> {
   const db = await getDb();
   const hash = await hashPassword(password);
-  await db.transaction(async (tx) => {
-    await tx.query("UPDATE customers SET password_hash = $2 WHERE id = $1", [customerId, hash]);
-    await tx.query("DELETE FROM sessions WHERE customer_id = $1", [customerId]);
-  });
+  await db.transaction((tx) => replacePasswordHash(tx, customerId, hash));
 }
 
 /** Name and phone only: delivery addresses live in customer_addresses (see lib/account/addressStore). */

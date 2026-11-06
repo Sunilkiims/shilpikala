@@ -1,32 +1,52 @@
 import { NextResponse } from "next/server";
+import { audit } from "@/lib/auth/audit";
 import { authenticate, createSession, isAccountVerified } from "@/lib/auth/customers";
-import { limitAttempts, readJson } from "@/lib/auth/guard";
-import { sessionCookieHeader } from "@/lib/auth/session";
-import { identifierFromBody } from "@/lib/auth/validation";
-import { OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS, issueCodeForExistingAccount, releaseCooldown, sendOtpEmail } from "@/lib/auth/otp";
+import { failureLimitReached, limitByIpAndSubject, readJson, recordFailure, rejectCrossSite, tooMany } from "@/lib/auth/guard";
+import { issueCodeForExistingAccount, releaseCooldown, sendOtpEmail, OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS } from "@/lib/auth/emailOtp";
+import { sessionCookieHeader, sessionTokenFromRequest } from "@/lib/auth/session";
+import { cleanIdentifier, loginSchema, parse, withIdentifier } from "@/lib/auth/validation";
 
-/** Sign in with an email address or a mobile number, plus the password. */
+const WINDOW = 15 * 60 * 1000;
+const PER_IP = { limit: 20, windowMs: WINDOW };
+/** Wrong passwords for one account (from anywhere) before it is paused. */
+const PER_ACCOUNT_FAILURES = { limit: 10, windowMs: WINDOW };
+
+/**
+ * Sign in with a mobile number (or, for older accounts, an email) and password.
+ * "Remember me" keeps the session for 30 days; otherwise it ends with the
+ * browser session. The answer for "no such account" and "wrong password" is
+ * the same.
+ */
 export async function POST(request: Request) {
-  const limited = limitAttempts(request, "customer-login", 15, 15 * 60 * 1000);
+  const blocked = await rejectCrossSite(request);
+  if (blocked) return blocked;
+
+  const limited = await limitByIpAndSubject(request, "login", PER_IP);
   if (limited) return limited;
 
-  const body = await readJson(request);
-  const raw = body?.identifier ?? body?.email ?? body?.mobile;
-  if (!body || typeof raw !== "string" || typeof body.password !== "string") {
-    return NextResponse.json({ error: "invalid_body" }, { status: 400 });
-  }
+  const parsed = parse(loginSchema, withIdentifier(await readJson(request)));
+  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const { password, remember } = parsed.data;
 
   // Something that is neither a valid email nor a mobile still goes through a
   // (failing) password check, so it answers like any other wrong sign-in.
-  const identifier = identifierFromBody(body) ?? { channel: "email" as const, value: "invalid@invalid.invalid" };
-  const customer = await authenticate(identifier, body.password);
-  // One generic answer for "no such account" and "wrong password".
-  if (!customer) return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
+  const identifier = cleanIdentifier(parsed.data.identifier) ?? { channel: "email" as const, value: "invalid@invalid.invalid" };
+  const failureKey = `login-fail:${identifier.value}`;
+  const wait = await failureLimitReached(failureKey, PER_ACCOUNT_FAILURES);
+  if (wait) {
+    await audit(request, "rate_limited", "blocked", { subject: identifier.value, detail: { bucket: "login", by: "subject" } });
+    return tooMany(wait);
+  }
 
-  // Accounts that were never verified can't sign in (or reach any account
-  // feature) until the emailed code is entered. Only someone who knows the
-  // password gets a code sent, so this can't be used to spam an address.
-  // (Mobile accounts are only ever created verified.)
+  const customer = await authenticate(identifier, password);
+  if (!customer) {
+    await recordFailure(failureKey, PER_ACCOUNT_FAILURES);
+    await audit(request, "login", "failure", { subject: identifier.value, detail: { reason: "invalid_credentials" } });
+    return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
+  }
+
+  // Older email accounts that never confirmed their address get an emailed
+  // code instead of a session. Only someone who knows the password triggers it.
   if (!isAccountVerified(customer) && customer.email) {
     const email = customer.email;
     const issued = await issueCodeForExistingAccount(email);
@@ -51,8 +71,10 @@ export async function POST(request: Request) {
   }
   if (!isAccountVerified(customer)) return NextResponse.json({ error: "invalid_credentials" }, { status: 401 });
 
-  const session = await createSession(customer.id);
+  // A new session for every sign-in; any session token the browser already had is retired.
+  const session = await createSession(customer.id, { persistent: remember, request, replaces: sessionTokenFromRequest(request) });
+  await audit(request, "login", "success", { customerId: customer.id, subject: identifier.value, detail: { remember } });
   const response = NextResponse.json({ customer });
-  response.headers.append("Set-Cookie", sessionCookieHeader(session));
+  response.headers.append("Set-Cookie", sessionCookieHeader(session, { persistent: remember }));
   return response;
 }
