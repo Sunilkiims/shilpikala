@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field, FormMessage, errorText, fieldClass } from "@/components/forms/fields";
 import { announceAuthChange } from "@/components/account/authEvents";
+import { PhoneSignIn } from "@/components/account/PhoneAuth";
 
 type PostResult = { ok: boolean; status?: number; error?: string; data?: Record<string, unknown> };
 
@@ -39,8 +40,12 @@ const pendingFrom = (data: Record<string, unknown> | undefined, email: string): 
 });
 
 /** Sign in / create account, switchable in place. Sign-up ends with an emailed six-digit code. */
-export function SignInRegister({ initialMode = "login" }: { initialMode?: "login" | "register" } = {}) {
+export function SignInRegister({
+  initialMode = "login",
+  phoneLogin = false,
+}: { initialMode?: "login" | "register"; phoneLogin?: boolean } = {}) {
   const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const [usePhone, setUsePhone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<Pending>();
@@ -71,6 +76,18 @@ export function SignInRegister({ initialMode = "login" }: { initialMode?: "login
     }
     announceAuthChange("login");
     router.refresh();
+  }
+
+  if (usePhone) {
+    return (
+      <PhoneSignIn
+        onBack={() => setUsePhone(false)}
+        onDone={() => {
+          announceAuthChange("login");
+          router.refresh();
+        }}
+      />
+    );
   }
 
   if (pending) {
@@ -147,6 +164,13 @@ export function SignInRegister({ initialMode = "login" }: { initialMode?: "login
           </p>
         )}
       </form>
+      {phoneLogin && (
+        <div className="mt-6 border-t border-earth-brown/15 pt-6">
+          <Button type="button" variant="secondary" className="w-full" onClick={() => { setUsePhone(true); setError(undefined); }}>
+            Continue with mobile number
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

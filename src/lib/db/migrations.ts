@@ -468,4 +468,60 @@ CREATE INDEX offer_products_product_idx ON offer_products(product_id);
 ALTER TABLE ads ADD COLUMN discounted_only BOOLEAN NOT NULL DEFAULT false;
 `,
   },
+  {
+    id: "009_settings_phone_otp",
+    sql: `
+-- Admin → Settings: overrides for environment variables (never the database
+-- connection). Secret values are AES-256-GCM encrypted (encrypted = true).
+CREATE TABLE app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  encrypted BOOLEAN NOT NULL DEFAULT false,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- A mobile number proven by an SMS code. Only verified numbers are unique, so
+-- numbers typed freely into the profile before this change never clash.
+ALTER TABLE customers ADD COLUMN phone_verified BOOLEAN NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX customers_verified_phone_idx ON customers(phone) WHERE phone_verified;
+
+-- Pending SMS codes. Same rules as email_otps: only a salted hash is stored,
+-- one live code per number and purpose, limits enforced atomically.
+CREATE TABLE phone_otps (
+  phone TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('login','link')),
+  customer_id INTEGER REFERENCES customers(id) ON DELETE CASCADE,
+  code_salt TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_sent_at TIMESTAMPTZ NOT NULL,
+  send_window_started_at TIMESTAMPTZ NOT NULL,
+  sends_in_window INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (phone, purpose)
+);
+CREATE INDEX phone_otps_expires_idx ON phone_otps(expires_at);
+
+-- A number was verified but has no account yet: this short-lived ticket lets
+-- the person finish sign-up (name + email) without a second code.
+CREATE TABLE phone_signup_tickets (
+  token_hash TEXT PRIMARY KEY,
+  phone TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+-- Every SMS the store tried to send (for the admin log and the daily cap).
+CREATE TABLE sms_log (
+  id SERIAL PRIMARY KEY,
+  to_phone TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX sms_log_created_idx ON sms_log(created_at);
+`,
+  },
 ];

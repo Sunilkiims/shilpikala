@@ -69,7 +69,8 @@ if [ ! -e "$APP_DIR/.env.production" ]; then
   ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
   CRON_SECRET="$(openssl rand -hex 24)"
   RETURNS_ENCRYPTION_KEY="$(openssl rand -hex 32)"
-  export ADMIN_PASSWORD CRON_SECRET RETURNS_ENCRYPTION_KEY
+  SETTINGS_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+  export ADMIN_PASSWORD CRON_SECRET RETURNS_ENCRYPTION_KEY SETTINGS_ENCRYPTION_KEY
   envsubst < "$HERE/env.production.template" > "$APP_DIR/.env.production"
   chown "$APP_USER":"$APP_USER" "$APP_DIR/.env.production"
   chmod 600 "$APP_DIR/.env.production"

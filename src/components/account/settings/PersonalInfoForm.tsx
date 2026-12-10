@@ -5,7 +5,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Field, FormMessage, errorText, fieldClass } from "@/components/forms/fields";
 
-export function PersonalInfoForm({ name, email, phone }: { name: string; email: string; phone?: string }) {
+export function PersonalInfoForm({
+  name, email, phone, phoneManagedBySms = false,
+}: { name: string; email: string; phone?: string; phoneManagedBySms?: boolean }) {
   const [state, setState] = useState<"idle" | "busy" | "saved" | "error">("idle");
   const [error, setError] = useState<string>();
 
@@ -16,7 +18,12 @@ export function PersonalInfoForm({ name, email, phone }: { name: string; email: 
     const response = await fetch("/api/account/profile", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: String(data.get("name") ?? ""), phone: String(data.get("phone") ?? "") }),
+      // When mobile sign-in is on, the number is managed (and verified) in its own section.
+      body: JSON.stringify(
+        phoneManagedBySms
+          ? { name: String(data.get("name") ?? "") }
+          : { name: String(data.get("name") ?? ""), phone: String(data.get("phone") ?? "") }
+      ),
     }).catch(() => null);
     if (!response || !response.ok) {
       const body = response ? ((await response.json().catch(() => ({}))) as { error?: string }) : {};
@@ -31,7 +38,9 @@ export function PersonalInfoForm({ name, email, phone }: { name: string; email: 
     <form onSubmit={onSubmit} onChange={() => state !== "busy" && setState("idle")} className="grid max-w-xl gap-5">
       <div className="grid gap-5 sm:grid-cols-2">
         <Field label="Full name"><input name="name" required defaultValue={name} maxLength={100} autoComplete="name" className={fieldClass} /></Field>
-        <Field label="Phone"><input name="phone" type="tel" defaultValue={phone} maxLength={30} autoComplete="tel" className={fieldClass} /></Field>
+        {!phoneManagedBySms && (
+          <Field label="Phone"><input name="phone" type="tel" defaultValue={phone} maxLength={30} autoComplete="tel" className={fieldClass} /></Field>
+        )}
       </div>
       <Field
         label="Email"

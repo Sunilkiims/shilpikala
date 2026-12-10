@@ -10,13 +10,15 @@ export type CustomerAccount = {
   name: string;
   emailVerified: boolean;
   phone?: string;
+  /** The phone number was proven with an SMS code and can be used to sign in. */
+  phoneVerified: boolean;
   address?: Address;
   createdAt: string;
 };
 
 type CustomerRow = {
   id: number; email: string; name: string; password_hash: string;
-  email_verified: boolean; phone: string | null; address: Address | null;
+  email_verified: boolean; phone: string | null; phone_verified?: boolean | null; address: Address | null;
   created_at: Date | string;
 };
 
@@ -26,6 +28,7 @@ const toAccount = (r: CustomerRow): CustomerAccount => ({
   name: r.name,
   emailVerified: r.email_verified,
   ...(r.phone ? { phone: r.phone } : {}),
+  phoneVerified: Boolean(r.phone && r.phone_verified),
   ...(r.address ? { address: r.address } : {}),
   createdAt: iso(r.created_at),
 });
@@ -102,7 +105,8 @@ export async function getCustomerBySession(token: string | undefined): Promise<C
   const db = await getDb();
   const res = await db.query<CustomerRow>(
     `SELECT c.* FROM sessions s JOIN customers c ON c.id = s.customer_id
-      WHERE s.token_hash = $1 AND s.expires_at > now() AND c.email_verified = true`,
+      WHERE s.token_hash = $1 AND s.expires_at > now()
+        AND (c.email_verified = true OR c.phone_verified = true)`,
     [sha256(token)]
   );
   return res.rows[0] ? toAccount(res.rows[0]) : undefined;
@@ -157,16 +161,25 @@ export async function setPassword(customerId: number, password: string): Promise
   });
 }
 
-/** Name and phone only: delivery addresses live in customer_addresses (see lib/account/addressStore). */
+/**
+ * Name and phone only: delivery addresses live in customer_addresses (see lib/account/addressStore).
+ * `phone: undefined` leaves the number alone. Changing the number here clears its
+ * SMS verification (a new number has to be verified again to sign in with it).
+ */
 export async function updateProfile(
   customerId: number,
   patch: { name: string; phone?: string }
 ): Promise<CustomerAccount | undefined> {
   const db = await getDb();
-  const res = await db.query<CustomerRow>(
-    `UPDATE customers SET name = $2, phone = $3 WHERE id = $1 RETURNING *`,
-    [customerId, patch.name, patch.phone || null]
-  );
+  const res =
+    patch.phone === undefined
+      ? await db.query<CustomerRow>("UPDATE customers SET name = $2 WHERE id = $1 RETURNING *", [customerId, patch.name])
+      : await db.query<CustomerRow>(
+          `UPDATE customers SET name = $2, phone = $3,
+                  phone_verified = CASE WHEN phone IS NOT DISTINCT FROM $3 THEN phone_verified ELSE false END
+            WHERE id = $1 RETURNING *`,
+          [customerId, patch.name, patch.phone || null]
+        );
   return res.rows[0] ? toAccount(res.rows[0]) : undefined;
 }
 
