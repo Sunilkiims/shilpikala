@@ -14,6 +14,7 @@ const adminNav = [
   { label: "Blog", href: "/admin/blog" },
   { label: "Payments", href: "/admin/payments" },
   { label: "Emails", href: "/admin/emails" },
+  { label: "Settings", href: "/admin/settings" },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

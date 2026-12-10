@@ -2,6 +2,7 @@ import Razorpay from "razorpay";
 import { razorpayConfig } from "@/lib/razorpay/config";
 
 let instance: Razorpay | null = null;
+let instanceKeys = "";
 
 /**
  * Server-only. Throws if called without keys configured — callers in
@@ -9,7 +10,10 @@ let instance: Razorpay | null = null;
  * clean 503 instead of letting this throw reach the client.
  */
 export function getRazorpayClient(): Razorpay {
-  if (!instance) {
+  // Rebuilt when the keys change in Admin → Settings.
+  const keys = `${razorpayConfig.keyId}:${razorpayConfig.keySecret}`;
+  if (!instance || instanceKeys !== keys) {
+    instanceKeys = keys;
     instance = new Razorpay({
       key_id: razorpayConfig.keyId,
       key_secret: razorpayConfig.keySecret,

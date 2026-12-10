@@ -58,6 +58,9 @@ All are documented in [`.env.example`](./.env.example). **Never commit real valu
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Yes | Protects `/admin` and `/api/admin` (HTTP Basic). If either is empty the admin stays locked. Use a long random password. |
 | `RESEND_API_KEY`, `ORDER_EMAIL_FROM`, `INVOICE_EMAIL_FROM`, `ACCOUNT_EMAIL_FROM` | For email | Order, shipping, verification and reset emails. Without them the site works but sends nothing. |
 | `ADMIN_NOTIFICATION_EMAIL` | No | Receives new-order and new-inquiry alerts. |
+| `SETTINGS_ENCRYPTION_KEY` | Recommended | Long random string (`openssl rand -hex 32`). Encrypts API keys saved in **Admin → Settings**. Falls back to `RETURNS_ENCRYPTION_KEY`. Never change it once set. |
+
+> **Most of these can be managed from the admin panel.** Admin → Settings lists every API key and store setting except the database connection, the admin login and the encryption keys. A value saved there overrides `.env` immediately (no redeploy), and "Use .env value" removes the override. See section 6.3.
 
 ## 3. Database
 
@@ -212,6 +215,34 @@ Visit `/admin` (browser asks for `ADMIN_USERNAME` / `ADMIN_PASSWORD`). Ten faile
 * **Inquiries** – contact and custom-art requests, with status.
 * **Blog** – plain text; blank line = new paragraph, `## ` = heading. Drafts are private.
 * **Payments** – verified payments needing manual reconciliation.
+* **Settings** – API keys, store settings and mobile OTP sign-in (section 6.3).
+
+### 6.3 Settings (API keys) and mobile OTP sign-in
+
+**Admin → Settings** edits the store's environment variables at runtime, so one codebase can be set up for a new store without touching the server:
+
+* Razorpay keys, Resend + sender addresses, business/GST details, return window, Android asset links, cron secret, site URL, and the SMS / mobile-OTP options.
+* Saved values live in the `app_settings` table and override `.env`. Secret keys are AES-256-GCM encrypted with `SETTINGS_ENCRYPTION_KEY` (never stored in the database) and are write-only: the page only shows "set" and the last four characters.
+* They are loaded when the server starts (`src/instrumentation.ts`), applied immediately on save, and refreshed every minute so several processes stay in step.
+* **Not editable here (on purpose):** `DATABASE_*` (settings are stored in the database), `ADMIN_USERNAME` / `ADMIN_PASSWORD` (a typo would lock you out), `RETURNS_ENCRYPTION_KEY` / `SETTINGS_ENCRYPTION_KEY` (changing them makes encrypted data unreadable) and `NEXT_PUBLIC_SITE_URL` (baked in at build time; `SITE_URL` is the runtime one).
+
+**Mobile OTP (SMS) sign-in** — in the *Mobile OTP* section pick a provider, paste its credentials, use **Send test SMS**, then switch on *Enable mobile number sign-in*:
+
+| Provider | Needs |
+| --- | --- |
+| MSG91 | Auth key + OTP template ID (DLT-linked) |
+| Fast2SMS | API key (OTP route), or API key + DLT sender ID + message ID (DLT route) |
+| 2Factor.in | API key (+ optional template name) |
+| Twilio | Account SID + Auth token + sender number or Messaging Service SID |
+| Custom HTTP API | URL / method / headers / body with `{phone}`, `{phone_digits}`, `{phone_local}`, `{code}`, `{message}` placeholders — works with almost any SMS gateway |
+| Test mode | Prints codes to the server log. Refused on a production server unless `SMS_ALLOW_CONSOLE_IN_PRODUCTION=true`. |
+
+What customers get:
+
+* **Sign-in page → "Continue with mobile number"**: number → 6-digit SMS code → signed in. A new number is asked for name + email once, then the account is created (phone verified; a link to confirm the email is sent).
+* **Profile Settings → Mobile number**: add, verify (by SMS code), change or remove the number used for sign-in.
+* Codes: crypto-random, only a salted hash is stored, single use, 2–15 min expiry (default 5), 60 s resend cooldown, 5 sends/hour and 5 wrong tries per code per number, per-IP rate limits, and a store-wide daily SMS cap (`SMS_DAILY_LIMIT`, default 500) against SMS-pumping fraud. Recent sends (masked numbers, never codes) are listed on the settings page.
+* A verified number is unique to one account. Typing a different number into the profile clears its verification.
 
 ### 6.1 Ads & Promotions
 

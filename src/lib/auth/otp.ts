@@ -181,7 +181,10 @@ export async function verifyCode(emailInput: string, code: string): Promise<Veri
     );
     if (used.rows.length === 0) return "gone" as const;
     try {
-      const existing = await tx.query<{ id: number; email_verified: boolean }>("SELECT id, email_verified FROM customers WHERE email = $1", [email]);
+      const existing = await tx.query<{ id: number; email_verified: boolean; phone_verified: boolean; password_hash: string }>(
+        "SELECT id, email_verified, phone_verified, password_hash FROM customers WHERE email = $1",
+        [email]
+      );
       const found = existing.rows[0];
       let customerRow;
       if (found && found.email_verified) return "taken" as const;
@@ -193,7 +196,15 @@ export async function verifyCode(emailInput: string, code: string): Promise<Veri
           [found.id, row.name, row.password_hash]
         );
         await tx.query("DELETE FROM sessions WHERE customer_id = $1", [found.id]);
-        customerRow = upd.rows[0];
+        // The account was created by mobile sign-up with this email typed in. If the
+        // inbox owner is someone else (they didn't know the password), the mobile
+        // number no longer signs in to what is now their account.
+        if (found.phone_verified && found.password_hash !== row.password_hash) {
+          await tx.query("UPDATE customers SET phone_verified = false WHERE id = $1", [found.id]);
+          customerRow = { ...upd.rows[0], phone_verified: false };
+        } else {
+          customerRow = upd.rows[0];
+        }
       } else {
         const ins = await tx.query(
           "INSERT INTO customers (email, name, password_hash, email_verified) VALUES ($1,$2,$3,true) RETURNING *",
@@ -217,6 +228,8 @@ export async function verifyCode(emailInput: string, code: string): Promise<Veri
     email: String(outcome.email),
     name: String(outcome.name),
     emailVerified: true,
+    ...(outcome.phone ? { phone: String(outcome.phone) } : {}),
+    phoneVerified: Boolean(outcome.phone && outcome.phone_verified),
     createdAt: iso(outcome.created_at as Date | string),
   };
   return { ok: true, customer, sessionToken };

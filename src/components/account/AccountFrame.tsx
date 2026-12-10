@@ -4,6 +4,7 @@ import { ChevronLeftIcon, ChevronRightIcon } from "@/components/ui/icons";
 import { LogoutButton, SignInRegister } from "@/components/account/AuthForms";
 import { ACCOUNT_SECTIONS, OVERVIEW_ITEM, type AccountSection } from "@/components/account/accountNav";
 import { cn } from "@/lib/utils/cn";
+import { isSmsOtpEnabled } from "@/lib/sms/config";
 
 /** Shown by every account page when nobody is signed in. */
 export function SignedOutPrompt({ mode }: { mode?: string | string[] }) {
@@ -18,7 +19,7 @@ export function SignedOutPrompt({ mode }: { mode?: string | string[] }) {
         without an account.
       </p>
       <div className="mt-8">
-        <SignInRegister initialMode={mode === "register" ? "register" : "login"} />
+        <SignInRegister initialMode={mode === "register" ? "register" : "login"} phoneLogin={isSmsOtpEnabled()} />
       </div>
     </Container>
   );

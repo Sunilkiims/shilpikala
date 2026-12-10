@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRazorpayConfigured } from "@/lib/razorpay/config";
+import { isRazorpayConfigured, razorpayConfig } from "@/lib/razorpay/config";
 import { getRazorpayClient } from "@/lib/razorpay/client";
 import { computeOrderTotals, PricingError } from "@/lib/checkout/pricing";
 import { sanitizeAddress } from "@/lib/checkout/address";
@@ -129,7 +129,7 @@ export async function POST(request: Request) {
     orderId: order.id,
     amount: order.amount,
     currency: order.currency,
-    keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+    keyId: razorpayConfig.keyId,
     itemsSubtotal: totals.itemsSubtotalInRupees,
     shipping: totals.shippingInRupees,
   });

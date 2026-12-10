@@ -3,11 +3,18 @@
  * invoice and account emails each come from their own mailbox.
  * Every address must be on a domain verified with the email provider.
  */
+// Getters, not constants: values can change at runtime from Admin → Settings.
 export const emailConfig = {
-  apiKey: process.env.RESEND_API_KEY ?? "",
+  get apiKey(): string {
+    return process.env.RESEND_API_KEY?.trim() ?? "";
+  },
   /** Legacy single sender — used when a type-specific one isn't set. */
-  from: process.env.EMAIL_FROM ?? "",
-  adminNotificationEmail: process.env.ADMIN_EMAIL || process.env.ADMIN_NOTIFICATION_EMAIL || "",
+  get from(): string {
+    return process.env.EMAIL_FROM ?? "";
+  },
+  get adminNotificationEmail(): string {
+    return process.env.ADMIN_EMAIL?.trim() || process.env.ADMIN_NOTIFICATION_EMAIL || "";
+  },
 };
 
 /**

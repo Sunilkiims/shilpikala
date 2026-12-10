@@ -62,6 +62,15 @@ const ERROR_TEXT: Record<string, string> = {
   wrong_password: "Your current password isn't right.",
   unauthorized: "Please sign in again to continue.",
   not_found: "That item no longer exists. Please refresh the page.",
+  invalid_phone: "Please enter a valid mobile number.",
+  sms_failed: "We couldn't send the SMS right now. Please try again in a moment.",
+  sms_unavailable: "SMS codes are temporarily unavailable. Please sign in with your email instead.",
+  phone_login_disabled: "Mobile number sign-in isn't available right now. Please use your email.",
+  phone_taken: "This mobile number is already linked to another account.",
+  phone_already_verified: "This number is already verified on your account.",
+  email_taken_link_phone:
+    "An account with this email already exists. Sign in with your email and password, then add this mobile number in Profile Settings.",
+  confirm_email_first: "Confirm your email first — until then your mobile number is the only way to sign in.",
 };
 
 export function errorText(code: string | undefined): string {
